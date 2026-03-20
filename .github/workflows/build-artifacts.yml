@@ -1,0 +1,107 @@
+name: build-artifacts
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      gui_project:
+        description: "Optional path to GUI .csproj"
+        required: false
+        type: string
+      create_release:
+        description: "Create or update a GitHub release"
+        required: false
+        type: boolean
+        default: false
+      release_tag:
+        description: "Tag for release when manually dispatching"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  artifacts:
+    runs-on: ubuntu-latest
+    env:
+      BUILD_CONFIGURATION: Release
+      ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
+      GUI_PROJECT: ${{ github.event.inputs.gui_project || vars.GUI_PROJECT || '' }}
+      AVALONIA_TELEMETRY_OPTOUT: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+
+      - name: Install appimagetool
+        continue-on-error: true
+        run: |
+          curl -L -o /tmp/appimagetool.AppImage https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x /tmp/appimagetool.AppImage
+          sudo mv /tmp/appimagetool.AppImage /usr/local/bin/appimagetool.AppImage
+          cat <<'EOF' | sudo tee /usr/local/bin/appimagetool >/dev/null
+          #!/usr/bin/env bash
+          exec /usr/local/bin/appimagetool.AppImage --appimage-extract-and-run "$@"
+          EOF
+          sudo chmod +x /usr/local/bin/appimagetool
+
+      - name: Build version
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            echo "BUILD_VERSION=${GITHUB_REF_NAME}" >> "$GITHUB_ENV"
+          elif [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" && -n "${{ github.event.inputs.release_tag }}" ]]; then
+            echo "BUILD_VERSION=${{ github.event.inputs.release_tag }}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Build and package artifacts
+        run: |
+          chmod +x scripts/build_artifacts.sh
+          scripts/build_artifacts.sh
+
+      - name: List optional AppImage artifact
+        run: |
+          if ls -1 artifacts/*.AppImage >/dev/null 2>&1; then
+            ls -1 artifacts/*.AppImage
+          else
+            echo "No AppImage artifact produced."
+          fi
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: lostark-build-${{ github.sha }}
+          path: artifacts/*
+          if-no-files-found: error
+
+      - name: Publish release assets
+        if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.event.inputs.create_release == 'true')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            tag="${{ github.event.inputs.release_tag }}"
+            if [[ -z "$tag" ]]; then
+              echo "release_tag is required when create_release is true."
+              exit 1
+            fi
+            target="$GITHUB_SHA"
+          else
+            tag="${GITHUB_REF_NAME}"
+            target=""
+          fi
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" artifacts/* --clobber
+          else
+            if [[ -n "$target" ]]; then
+              gh release create "$tag" artifacts/* --target "$target" --title "$tag" --notes "Automated artifact build for $tag"
+            else
+              gh release create "$tag" artifacts/* --title "$tag" --notes "Automated artifact build for $tag"
+            fi
+          fi

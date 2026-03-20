@@ -1,0 +1,152 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        mc:Ignorable="d"
+        d:DesignWidth="960"
+        d:DesignHeight="640"
+        x:Class="LostArk.Archive.Gui.MainWindow"
+        x:CompileBindings="False"
+        Title="Lost Ark Explorer"
+        Width="960"
+        Height="640"
+        MinWidth="820"
+        MinHeight="520">
+    <Grid RowDefinitions="Auto,Auto,*" Margin="20" RowSpacing="14">
+        <StackPanel>
+            <TextBlock FontSize="24" FontWeight="Bold" Text="Lost Ark Explorer" />
+            <TextBlock Margin="0,6,0,0"
+                       Opacity="0.8"
+                       TextWrapping="Wrap"
+                       Text="Open an .lpk, .ipk, or .upk archive and browse its internal file tree." />
+        </StackPanel>
+
+        <StackPanel Grid.Row="1" Spacing="8">
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto,Auto,Auto" ColumnSpacing="8">
+                <TextBox x:Name="ArchivePathTextBox"
+                         Watermark="Path to archive (.lpk / .ipk / .upk)..."
+                         VerticalContentAlignment="Center" />
+                <Button Grid.Column="1"
+                        Padding="14,8"
+                        Click="BrowseButton_Click"
+                        Content="Browse..." />
+                <Button Grid.Column="2"
+                        Padding="14,8"
+                        Click="InspectButton_Click"
+                        Content="Open" />
+                <Button Grid.Column="3"
+                        Padding="14,8"
+                        Click="PatchSelectedButton_Click"
+                        Content="Patch Selected" />
+                <Button Grid.Column="4"
+                        Padding="14,8"
+                        Click="ExtractSelectedButton_Click"
+                        Content="Extract Selected" />
+                <Button Grid.Column="5"
+                        Padding="14,8"
+                        Click="ExtractAllButton_Click"
+                        Content="Extract All" />
+            </Grid>
+
+            <Grid ColumnDefinitions="*,Auto,Auto,Auto" ColumnSpacing="8">
+                <TextBox x:Name="IpkFolderPathTextBox"
+                         Watermark="Attach folder to index archives (.ipk/.upk in Lost Ark root, EFGame, Movies, or ExtRes)..."
+                         VerticalContentAlignment="Center" />
+                <Button Grid.Column="1"
+                        Padding="14,8"
+                        Click="BrowseIpkFolderButton_Click"
+                        Content="Browse Folder..." />
+                <Button Grid.Column="2"
+                        Padding="14,8"
+                        Click="IndexIpkFolderButton_Click"
+                        Content="Index Archive Folder" />
+                <Button Grid.Column="3"
+                        Padding="14,8"
+                        Click="OpenIndexedIpkButton_Click"
+                        Content="Open Selected Indexed Archive" />
+            </Grid>
+
+            <Grid ColumnDefinitions="Auto,*" ColumnSpacing="8">
+                <TextBlock VerticalAlignment="Center" Text="Search:" />
+                <TextBox Grid.Column="1"
+                         x:Name="IpkSearchTextBox"
+                         Watermark="Filter deobfuscated names, original names, or path..."
+                         TextChanged="IpkSearchTextBox_TextChanged"
+                         VerticalContentAlignment="Center" />
+            </Grid>
+        </StackPanel>
+
+        <Grid Grid.Row="2" ColumnDefinitions="2*,3*" ColumnSpacing="12">
+            <Border Padding="12"
+                    CornerRadius="10"
+                    BorderThickness="1"
+                    BorderBrush="#33404A"
+                    Background="#141A1F">
+                <Grid RowDefinitions="Auto,*" RowSpacing="8">
+                    <TextBlock FontWeight="SemiBold" Text="Archive Tree" />
+                    <TreeView Grid.Row="1"
+                              x:Name="EntryTreeView"
+                              SelectionChanged="EntryTreeView_SelectionChanged">
+                        <TreeView.ItemTemplate>
+                            <TreeDataTemplate ItemsSource="{Binding Children}">
+                                <TextBlock Text="{Binding Name}" />
+                            </TreeDataTemplate>
+                        </TreeView.ItemTemplate>
+                    </TreeView>
+                </Grid>
+            </Border>
+
+            <Border Grid.Column="1"
+                    Padding="12"
+                    CornerRadius="10"
+                    BorderThickness="1"
+                    BorderBrush="#33404A"
+                    Background="#141A1F">
+                <Grid RowDefinitions="Auto,*,Auto,*" RowSpacing="10">
+                    <TextBlock x:Name="SummaryTextBlock"
+                               FontFamily="Consolas, Menlo, monospace"
+                               FontSize="13"
+                               TextWrapping="Wrap"
+                               Text="No archive loaded." />
+                    <ScrollViewer Grid.Row="1">
+                        <TextBlock x:Name="DetailsTextBlock"
+                                   FontFamily="Consolas, Menlo, monospace"
+                                   FontSize="13"
+                                   TextWrapping="Wrap"
+                                   Text="Select an entry from the tree to view details." />
+                    </ScrollViewer>
+
+                    <TextBlock Grid.Row="2"
+                               FontWeight="SemiBold"
+                               Text="Preview" />
+
+                    <Border Grid.Row="3"
+                            BorderThickness="1"
+                            BorderBrush="#33404A"
+                            CornerRadius="8"
+                            Background="#10151A"
+                            Padding="10">
+                        <Grid>
+                            <Image x:Name="PreviewImage"
+                                   Stretch="Uniform" />
+                            <ScrollViewer x:Name="PreviewTextScrollViewer"
+                                          IsVisible="False">
+                                <TextBlock x:Name="PreviewTextBlock"
+                                           FontFamily="Consolas, Menlo, monospace"
+                                           FontSize="12"
+                                           TextWrapping="Wrap" />
+                            </ScrollViewer>
+                            <TextBlock x:Name="PreviewHintTextBlock"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       TextWrapping="Wrap"
+                                       TextAlignment="Center"
+                                       Opacity="0.85"
+                                       Text="Select an entry to preview." />
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>
