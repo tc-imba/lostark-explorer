@@ -3,6 +3,8 @@
 Standalone Lost Ark archive explorer toolkit.
 <img width="1221" height="1029" alt="image" src="https://github.com/user-attachments/assets/cf34d771-0d77-471f-bc59-2df04a0ed848" />
 
+## Download
+[Download the standalone release here](https://github.com/Poyoanon/lostark-explorer/releases)
 
 ## Project layout
 
