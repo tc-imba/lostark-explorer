@@ -67,10 +67,17 @@ internal static class LpkCryptoProfiles
         dbKeyHex: "b5c3862e3e51b8863090694c528cb396",
         dbCryptoMode: LpkDbCryptoMode.DerivedFromBase);
 
+    public static LpkCryptoProfile Cn { get; } = new(
+        name: "CN",
+        blowfishKey: "a2e587d2fac8d6836cad3fd144f0cf2b",
+        dbKeyHex: "c7db380e7d8d9e4771c7eaf5b1f3a78c",
+        dbCryptoMode: LpkDbCryptoMode.DerivedFromBase);
+
     public static IReadOnlyList<LpkCryptoProfile> All { get; } =
     [
         Default,
-        Kr
+        Kr,
+        Cn
     ];
 
     public static LpkCryptoProfile? FindByBlowfishKey(string blowfishKey)

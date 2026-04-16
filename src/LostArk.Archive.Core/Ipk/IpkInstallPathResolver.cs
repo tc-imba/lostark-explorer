@@ -206,6 +206,15 @@ internal static class IpkInstallPathResolver
                     yield return full;
                 }
             }
+
+            foreach (var directGameRoot in EnumerateWindowsDirectGameRoots())
+            {
+                var full = SafeGetFullPath(directGameRoot);
+                if (full is not null && seen.Add(full))
+                {
+                    yield return full;
+                }
+            }
         }
     }
 
@@ -250,12 +259,6 @@ internal static class IpkInstallPathResolver
             {
                 yield return path;
             }
-
-            var smilegatePath = SafeGetFullPath(Path.Combine(programFilesX86, "Smilegate", "Games", "LOST ARK"));
-            if (smilegatePath is not null && seen.Add(smilegatePath))
-            {
-                yield return smilegatePath;
-            }
         }
 
         var programFiles = Environment.GetEnvironmentVariable("ProgramFiles");
@@ -266,11 +269,69 @@ internal static class IpkInstallPathResolver
             {
                 yield return path;
             }
+        }
+    }
 
+    private static IEnumerable<string> EnumerateWindowsDirectGameRoots()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var programFilesX86 = Environment.GetEnvironmentVariable("ProgramFiles(x86)");
+        if (!string.IsNullOrWhiteSpace(programFilesX86))
+        {
+            var smilegatePath = SafeGetFullPath(Path.Combine(programFilesX86, "Smilegate", "Games", "LOST ARK"));
+            if (smilegatePath is not null && seen.Add(smilegatePath))
+            {
+                yield return smilegatePath;
+            }
+        }
+
+        var programFiles = Environment.GetEnvironmentVariable("ProgramFiles");
+        if (!string.IsNullOrWhiteSpace(programFiles))
+        {
             var smilegatePath = SafeGetFullPath(Path.Combine(programFiles, "Smilegate", "Games", "LOST ARK"));
             if (smilegatePath is not null && seen.Add(smilegatePath))
             {
                 yield return smilegatePath;
+            }
+        }
+
+        DriveInfo[] drives;
+        try
+        {
+            drives = DriveInfo.GetDrives();
+        }
+        catch
+        {
+            yield break;
+        }
+
+        foreach (var drive in drives)
+        {
+            bool isReady;
+            try
+            {
+                isReady = drive.IsReady && drive.DriveType == DriveType.Fixed;
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (!isReady)
+            {
+                continue;
+            }
+
+            var weGamePath = SafeGetFullPath(Path.Combine(
+                drive.RootDirectory.FullName,
+                "WeGameApps",
+                "rail_apps",
+                "lostark(2000811)"));
+
+            if (weGamePath is not null && seen.Add(weGamePath))
+            {
+                yield return weGamePath;
             }
         }
     }

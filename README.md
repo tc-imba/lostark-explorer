@@ -6,7 +6,7 @@ Standalone Lost Ark archive explorer toolkit.
 ## Download
 [Download the standalone release here](https://github.com/Poyoanon/lostark-explorer/releases)
 
-Current archive crypto coverage includes `NAEU` and `KR` for `.lpk`, plus `NAEU` / `CN` / `KR` payload keys for `.ipk`.
+Current archive crypto coverage includes `NAEU` / `CN` / `KR` for `.lpk`, plus `NAEU` / `CN` / `KR` payload keys for `.ipk`.
 
 ## Project layout
 
@@ -134,6 +134,7 @@ APPIMAGE_REQUIRED=1 scripts/build_artifacts.sh
   - `C:\Program Files (x86)\Steam\steamapps\common\Lost Ark`
   - `C:\Program Files\Steam\steamapps\common\Lost Ark`
   - `C:\Program Files\Smilegate\Games\LOST ARK`
+  - `<drive>:\WeGameApps\rail_apps\lostark(2000811)`
 - On Windows, additional Steam libraries are also discovered from
   `steamapps\libraryfolders.vdf`.
 - Optional override (useful for custom install locations):
