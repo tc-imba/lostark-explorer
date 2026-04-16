@@ -6,11 +6,13 @@ Standalone Lost Ark archive explorer toolkit.
 ## Download
 [Download the standalone release here](https://github.com/Poyoanon/lostark-explorer/releases)
 
+Current archive crypto coverage includes `NAEU` and `KR` for `.lpk`, plus `NAEU` / `CN` / `KR` payload keys for `.ipk`.
+
 ## Project layout
 
 - `src/LostArk.Archive.Core`: core archive parsing code.
 - `src/LostArk.Archive.Cli`: command-line entrypoint for validation and automation.
-- `src/LostArk.Archive.Gui`: GUI explorer for `.lpk` / `.ipk` / `.upk`.
+- `src/LostArk.Archive.Gui`: GUI explorer for `.lpk` / `.ipk` / `.upk` / `.bnk`.
 - `scripts/build_artifacts.sh`: local/CI artifact build script.
 
 ## Prerequisites (local)
@@ -35,6 +37,7 @@ CLI inspect:
 
 ```bash
 dotnet run --project src/LostArk.Archive.Cli -- inspect data1.lpk
+dotnet run --project src/LostArk.Archive.Cli -- inspect research/99JHRKRYZV4O6ZIX3DWD3DIWD.bnk
 ```
 
 CLI patch:
@@ -76,6 +79,10 @@ In the GUI:
   - `.ipk` output: `patched/<original-filename>.ipk` (filename preserved by design)
 - `Extract Selected` exports the selected file or selected folder subtree.
 - `Extract All` exports all entries in the currently opened archive.
+- `.bnk` support:
+  - decrypts Lost Ark Wwise soundbanks using the archived Steam/RU/JP/TW/CN audio keys
+  - parses `BKHD` / `DIDX` / `DATA` sections
+  - extracts embedded Wwise `.wem` files from the soundbank
 - `Index Archive Folder` scans a folder for `.ipk` and `.upk` files and shows deobfuscated names.
 - The folder index accepts Lost Ark root, `EFGame`, `Movies`, or `ExtRes`.
 - `Search` filters indexed results by deobfuscated name, original file name, and path.
@@ -99,8 +106,8 @@ scripts/build_artifacts.sh
 
 Artifact naming defaults to the repo `Version` in `Directory.Build.props`, for example:
 
-- `LostArkExplorer-linux-x64-v1.0.0.AppImage`
-- `LostArkExplorer-win-x64-v1.0.0.exe`
+- `LostArkExplorer-linux-x64-v1.1.0.AppImage`
+- `LostArkExplorer-win-x64-v1.1.0.exe`
 
 Keep old artifacts instead of cleaning:
 
@@ -126,6 +133,7 @@ APPIMAGE_REQUIRED=1 scripts/build_artifacts.sh
   - `~/.local/share/Steam/steamapps/common/Lost Ark`
   - `C:\Program Files (x86)\Steam\steamapps\common\Lost Ark`
   - `C:\Program Files\Steam\steamapps\common\Lost Ark`
+  - `C:\Program Files\Smilegate\Games\LOST ARK`
 - On Windows, additional Steam libraries are also discovered from
   `steamapps\libraryfolders.vdf`.
 - Optional override (useful for custom install locations):
@@ -140,6 +148,14 @@ export LOSTARK_GAME_ROOT="/path/to/Lost Ark"
   as browsable/extractable entries.
 - If no PNG entries are discovered, that UPK likely stores textures as serialized/compressed
   Unreal assets instead of raw PNG streams.
+
+## BNK / audio notes
+
+- Lost Ark `.bnk` and standalone `.wem` files in `WwiseAudio/` are wrapped with a Lost Ark-specific xor layer.
+- Lost Ark Explorer removes that wrapper for `.bnk` files and exports embedded `.wem` payloads.
+- Exported `.wem` files are valid Wwise media, but they are not automatically transcoded to a more common format such as `.ogg` / `.mp3`.
+- To convert extracted `.wem` files to a more usable format, use [ww2ogg](https://github.com/hcs64/ww2ogg).
+- To play `.wem` files directly, or to use a broader game-audio playback/conversion toolchain, use [vgmstream](https://vgmstream.org/).
 
 ## Mini DB preview
 
@@ -158,4 +174,4 @@ export LOSTARK_GAME_ROOT="/path/to/Lost Ark"
   - namespace-prefix frequency hints (useful for browsing LOA internals)
 
 ## Other version support
-- If you'd like this tool to support other versions (RU, CN, etc.) I would probably need your version's AES/Blowfish keys for lpk, and probably just submit your version's ExtRes folder for ipk. I don't have the capability to pull these sorts of things on my own.
+- If you'd like this tool to support other versions beyond the currently wired `NAEU` / `CN` / `KR` combinations, I would still need that version's LPK Blowfish/DB keys and a representative IPK folder layout. I don't have the capability to pull those on my own.

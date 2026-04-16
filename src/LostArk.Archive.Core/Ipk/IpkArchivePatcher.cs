@@ -6,12 +6,6 @@ namespace LostArk.Archive.Core.Ipk;
 
 public static class IpkArchivePatcher
 {
-    private static readonly RegionKey[] RegionKeys =
-    [
-        new("NAEU", [0xE2, 0xC8, 0x4E, 0x1B, 0x78, 0xC7]),
-        new("CN", [0xD7, 0x48, 0xB1, 0x22, 0x11, 0x44])
-    ];
-
     public static IpkPatchResult Patch(
         string archivePath,
         string replacementPath,
@@ -122,15 +116,7 @@ public static class IpkArchivePatcher
 
     private static byte[] ResolveRegionKey(string region)
     {
-        foreach (var candidate in RegionKeys)
-        {
-            if (string.Equals(candidate.Name, region, StringComparison.OrdinalIgnoreCase))
-            {
-                return candidate.Key;
-            }
-        }
-
-        throw new InvalidOperationException($"Unknown IPK region key '{region}'.");
+        return IpkRegionKeyCatalog.ResolveKey(region);
     }
 
     private static byte[] XorTransform(byte[] source, byte[] md5, byte[] regionKey)
@@ -161,8 +147,6 @@ public static class IpkArchivePatcher
             Directory.CreateDirectory(directory);
         }
     }
-
-    private readonly record struct RegionKey(string Name, byte[] Key);
 }
 
 public sealed record IpkPatchResult(

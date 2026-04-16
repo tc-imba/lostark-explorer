@@ -117,7 +117,7 @@ public partial class MainWindow : Window
             {
                 new("Lost Ark archive")
                 {
-                    Patterns = ["*.lpk", "*.ipk", "*.upk"]
+                    Patterns = ["*.lpk", "*.ipk", "*.upk", "*.bnk"]
                 },
                 FilePickerFileTypes.All
             }

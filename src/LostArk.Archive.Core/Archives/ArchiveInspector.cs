@@ -1,3 +1,4 @@
+using LostArk.Archive.Core.Bnk;
 using LostArk.Archive.Core.Ipk;
 using LostArk.Archive.Core.Lpk;
 using LostArk.Archive.Core.Upk;
@@ -19,8 +20,9 @@ public static class ArchiveInspector
             ".lpk" => LpkArchiveInspector.Inspect(archivePath),
             ".ipk" => IpkArchiveInspector.Inspect(archivePath),
             ".upk" => UpkArchiveInspector.Inspect(archivePath),
+            ".bnk" => BnkArchiveInspector.Inspect(archivePath),
             _ => throw new NotSupportedException(
-                $"Unsupported archive type '{extension}'. Expected .lpk, .ipk, or .upk.")
+                $"Unsupported archive type '{extension}'. Expected .lpk, .ipk, .upk, or .bnk.")
         };
     }
 }

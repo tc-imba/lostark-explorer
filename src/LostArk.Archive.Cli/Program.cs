@@ -147,13 +147,16 @@ internal static class Program
             return 2;
         }
 
-        var blowfishKey = options.TryGetSingle("--blowfish-key", out var key)
-            ? key
-            : LpkArchiveInspector.DefaultBlowfishKey;
-        if (string.IsNullOrWhiteSpace(blowfishKey))
+        string? blowfishKey = null;
+        if (options.TryGetSingle("--blowfish-key", out var key))
         {
-            Console.Error.WriteLine("Blowfish key cannot be empty.");
-            return 2;
+            if (string.IsNullOrWhiteSpace(key))
+            {
+                Console.Error.WriteLine("Blowfish key cannot be empty.");
+                return 2;
+            }
+
+            blowfishKey = key;
         }
 
         try

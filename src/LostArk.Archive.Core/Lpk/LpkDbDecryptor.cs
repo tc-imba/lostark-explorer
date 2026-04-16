@@ -7,9 +7,7 @@ namespace LostArk.Archive.Core.Lpk;
 public static class LpkDbDecryptor
 {
     public const int DbBlockSize = 1024;
-    public const string DefaultBaseHex = "1069d88738c5c75f82b44a1f0a382768";
-
-    private static readonly byte[] DefaultBaseKey = Convert.FromHexString(DefaultBaseHex);
+    public static readonly string DefaultBaseHex = LpkCryptoProfiles.Default.DbKeyHex;
 
     public static bool TryDecryptEntry(
         string archivePath,
@@ -76,7 +74,8 @@ public static class LpkDbDecryptor
 
         try
         {
-            decrypted = DecryptPayload(entry.FullPath, encrypted);
+            var profile = LpkCryptoProfileResolver.Resolve(archivePath);
+            decrypted = DecryptPayload(entry.FullPath, encrypted, profile);
             return true;
         }
         catch (Exception ex)
@@ -115,7 +114,7 @@ public static class LpkDbDecryptor
 
         try
         {
-            encrypted = EncryptPayload(entryPath, payload);
+            encrypted = EncryptPayload(entryPath, payload, LpkCryptoProfiles.Default);
             return true;
         }
         catch (Exception ex)
@@ -125,16 +124,66 @@ public static class LpkDbDecryptor
         }
     }
 
-    internal static byte[] DecryptPayload(string entryPath, byte[] encrypted)
+    internal static bool TryEncryptPayload(
+        string entryPath,
+        byte[] payload,
+        LpkCryptoProfile profile,
+        out byte[] encrypted,
+        out string error)
     {
-        var aesKey = DeriveAesKey(entryPath, DefaultBaseKey);
+        encrypted = [];
+        error = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(entryPath))
+        {
+            error = "Entry path is required.";
+            return false;
+        }
+
+        if (payload.Length == 0)
+        {
+            error = "Payload is empty.";
+            return false;
+        }
+
+        if (payload.Length % DbBlockSize != 0)
+        {
+            error = $"DB payload must be a multiple of {DbBlockSize} bytes. Got {payload.Length}.";
+            return false;
+        }
+
+        try
+        {
+            encrypted = EncryptPayload(entryPath, payload, profile);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = $"DB encrypt failed: {ex.Message}";
+            return false;
+        }
+    }
+
+    internal static byte[] DecryptPayload(string entryPath, byte[] encrypted, LpkCryptoProfile? profile = null)
+    {
+        var aesKey = ResolveAesKey(entryPath, profile ?? LpkCryptoProfiles.Default);
         return TransformDbBlob(encrypted, aesKey, encrypt: false);
     }
 
-    internal static byte[] EncryptPayload(string entryPath, byte[] payload)
+    internal static byte[] EncryptPayload(string entryPath, byte[] payload, LpkCryptoProfile? profile = null)
     {
-        var aesKey = DeriveAesKey(entryPath, DefaultBaseKey);
+        var aesKey = ResolveAesKey(entryPath, profile ?? LpkCryptoProfiles.Default);
         return TransformDbBlob(payload, aesKey, encrypt: true);
+    }
+
+    private static byte[] ResolveAesKey(string entryPath, LpkCryptoProfile profile)
+    {
+        return profile.DbCryptoMode switch
+        {
+            LpkDbCryptoMode.DerivedFromBase => DeriveAesKey(entryPath, profile.DbKeyBytes),
+            LpkDbCryptoMode.FixedAesKey => profile.DbKeyBytes,
+            _ => throw new InvalidOperationException($"Unknown LPK DB crypto mode '{profile.DbCryptoMode}'.")
+        };
     }
 
     private static byte[] DeriveAesKey(string entryPath, byte[] baseKey)

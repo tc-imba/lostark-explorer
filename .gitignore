@@ -16,3 +16,5 @@
 *.cache
 .DS_Store
 Thumbs.db
+/msbuild
+/msbuild

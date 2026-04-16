@@ -4,5 +4,6 @@ public enum ArchiveFormat
 {
     Lpk,
     Ipk,
-    Upk
+    Upk,
+    Bnk
 }

@@ -51,14 +51,7 @@ internal static class IpkInstallPathResolver
         var map = new ConcurrentDictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
         foreach (var gameRoot in EnumerateCandidateGameRoots())
         {
-            IndexContainerRoot(
-                map,
-                rootPath: Path.Combine(gameRoot, "EFGame", "ReleasePC", "Packages", "ExtRes"),
-                logicalRoot: @"EXT://EXTRES\");
-            IndexContainerRoot(
-                map,
-                rootPath: Path.Combine(gameRoot, "EFGame", "Movies"),
-                logicalRoot: @"EXT://MOVIES\");
+            IndexKnownContainerRoots(map, gameRoot);
         }
 
         var finalMap = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
@@ -70,6 +63,40 @@ internal static class IpkInstallPathResolver
         }
 
         return finalMap;
+    }
+
+    private static void IndexKnownContainerRoots(
+        ConcurrentDictionary<string, HashSet<string>> map,
+        string rootPath)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var candidate in EnumerateKnownContainerRoots(rootPath))
+        {
+            if (!seen.Add(candidate.RootPath))
+            {
+                continue;
+            }
+
+            IndexContainerRoot(map, candidate.RootPath, candidate.LogicalRoot);
+        }
+    }
+
+    private static IEnumerable<(string RootPath, string LogicalRoot)> EnumerateKnownContainerRoots(string rootPath)
+    {
+        var fullRoot = SafeGetFullPath(rootPath);
+        if (fullRoot is null)
+        {
+            yield break;
+        }
+
+        var efGameRoot = string.Equals(Path.GetFileName(fullRoot), "EFGame", StringComparison.OrdinalIgnoreCase)
+            ? fullRoot
+            : Path.Combine(fullRoot, "EFGame");
+
+        yield return (Path.Combine(efGameRoot, "ReleasePC", "Packages", "ExtRes"), @"EXT://EXTRES\");
+        yield return (Path.Combine(efGameRoot, "ExtRes"), @"EXT://EXTRES\");
+        yield return (Path.Combine(efGameRoot, "ReleasePC", "Packages", "Movies"), @"EXT://MOVIES\");
+        yield return (Path.Combine(efGameRoot, "Movies"), @"EXT://MOVIES\");
     }
 
     private static void IndexContainerRoot(
@@ -223,6 +250,12 @@ internal static class IpkInstallPathResolver
             {
                 yield return path;
             }
+
+            var smilegatePath = SafeGetFullPath(Path.Combine(programFilesX86, "Smilegate", "Games", "LOST ARK"));
+            if (smilegatePath is not null && seen.Add(smilegatePath))
+            {
+                yield return smilegatePath;
+            }
         }
 
         var programFiles = Environment.GetEnvironmentVariable("ProgramFiles");
@@ -232,6 +265,12 @@ internal static class IpkInstallPathResolver
             if (path is not null && seen.Add(path))
             {
                 yield return path;
+            }
+
+            var smilegatePath = SafeGetFullPath(Path.Combine(programFiles, "Smilegate", "Games", "LOST ARK"));
+            if (smilegatePath is not null && seen.Add(smilegatePath))
+            {
+                yield return smilegatePath;
             }
         }
     }

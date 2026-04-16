@@ -9,11 +9,6 @@ public static class IpkPayloadDecoder
     private static readonly byte[] PngSignature = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
     private static readonly byte[] JpegSignature = [0xFF, 0xD8, 0xFF];
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
-    private static readonly RegionKey[] RegionKeys =
-    [
-        new("NAEU", [0xE2, 0xC8, 0x4E, 0x1B, 0x78, 0xC7]),
-        new("CN", [0xD7, 0x48, 0xB1, 0x22, 0x11, 0x44])
-    ];
 
     public static IpkDecryptionResult Probe(string archivePath)
     {
@@ -56,7 +51,7 @@ public static class IpkPayloadDecoder
         foreach (var logicalPath in logicalPathCandidates)
         {
             var md5 = MD5.HashData(Encoding.UTF8.GetBytes(logicalPath + fileNameUpper));
-            foreach (var region in RegionKeys)
+            foreach (var region in IpkRegionKeyCatalog.All)
             {
                 var header = DecryptPrefix(encryptedData, md5, region.Key, maxLength: 256);
                 var payloadKind = DetectPayloadKind(header);
@@ -263,6 +258,4 @@ public static class IpkPayloadDecoder
 
         return usefulCount >= Math.Max(4, (text.Length * 6) / 10);
     }
-
-    private readonly record struct RegionKey(string Name, byte[] Key);
 }

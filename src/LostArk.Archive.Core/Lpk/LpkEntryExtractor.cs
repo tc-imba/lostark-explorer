@@ -11,7 +11,7 @@ public static class LpkEntryExtractor
         out byte[] data,
         out string note,
         out string error,
-        string blowfishKey = LpkArchiveInspector.DefaultBlowfishKey)
+        string? blowfishKey = null)
     {
         data = [];
         note = string.Empty;
@@ -40,22 +40,37 @@ public static class LpkEntryExtractor
             return false;
         }
 
+        LpkCryptoProfile profile;
+        try
+        {
+            profile = LpkCryptoProfileResolver.Resolve(archivePath, blowfishKey);
+        }
+        catch (Exception ex)
+        {
+            error = $"Failed resolving LPK crypto profile: {ex.Message}";
+            return false;
+        }
+
         if (entry.PackedSize == 0)
         {
-            if (LpkDbDecryptor.TryDecryptEntry(archivePath, entry, out data, out var dbError))
+            try
             {
+                data = LpkDbDecryptor.DecryptPayload(entry.FullPath, stored, profile);
                 note = "DB-like entry decrypted.";
                 return true;
             }
-
-            data = stored;
-            note = $"DB decryption failed, exported raw payload instead: {dbError}";
-            return true;
+            catch (Exception ex)
+            {
+                var dbError = $"DB decrypt failed: {ex.Message}";
+                data = stored;
+                note = $"DB decryption failed, exported raw payload instead: {dbError}";
+                return true;
+            }
         }
 
         try
         {
-            var decrypted = LpkBlowfishCodec.Decrypt(stored, blowfishKey);
+            var decrypted = LpkBlowfishCodec.Decrypt(stored, profile.BlowfishKey);
             if (entry.PackedSize > decrypted.Length)
             {
                 error = $"Entry packed size ({entry.PackedSize}) exceeds decrypted payload length ({decrypted.Length}).";

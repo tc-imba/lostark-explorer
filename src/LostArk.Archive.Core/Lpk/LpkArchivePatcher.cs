@@ -17,7 +17,7 @@ public static class LpkArchivePatcher
         string archivePath,
         IReadOnlyList<LpkReplacementRequest> replacements,
         string outputPath,
-        string blowfishKey = LpkArchiveInspector.DefaultBlowfishKey)
+        string? blowfishKey = null)
     {
         if (string.IsNullOrWhiteSpace(archivePath))
         {
@@ -47,12 +47,13 @@ public static class LpkArchivePatcher
                 "Input and output paths must differ. Use a temp output path for in-place replacement.");
         }
 
-        var parsed = ParseArchive(fullArchivePath, blowfishKey);
+        var profile = LpkCryptoProfileResolver.Resolve(fullArchivePath, blowfishKey);
+        var parsed = ParseArchive(fullArchivePath, profile.BlowfishKey);
         var preparedByIndex = PrepareReplacements(
             archivePath: fullArchivePath,
             entries: parsed.Entries,
             replacements: replacements,
-            blowfishKey: blowfishKey);
+            profile: profile);
 
         var updatedEntries = parsed.Entries
             .Select(CloneEntryForWrite)
@@ -65,7 +66,7 @@ public static class LpkArchivePatcher
             entry.PackedSize = prepared.NewPackedSize;
         }
 
-        var encryptedTable = BuildEncryptedTable(updatedEntries, blowfishKey);
+        var encryptedTable = BuildEncryptedTable(updatedEntries, profile.BlowfishKey);
         EnsureOutputDirectory(fullOutputPath);
 
         using var input = File.OpenRead(fullArchivePath);
@@ -209,7 +210,7 @@ public static class LpkArchivePatcher
         string archivePath,
         IReadOnlyList<ParsedEntry> entries,
         IReadOnlyList<LpkReplacementRequest> replacements,
-        string blowfishKey)
+        LpkCryptoProfile profile)
     {
         var byNormalizedPath = entries
             .ToDictionary(x => x.NormalizedName, x => x, StringComparer.OrdinalIgnoreCase);
@@ -258,7 +259,7 @@ public static class LpkArchivePatcher
                         archivePath: archivePath,
                         entry: entry,
                         sourcePath: sourcePath,
-                        blowfishKey: blowfishKey)))
+                        profile: profile)))
             {
                 throw new InvalidOperationException(
                     $"Entry '{entry.NormalizedName}' was targeted more than once.");
@@ -294,7 +295,7 @@ public static class LpkArchivePatcher
         string archivePath,
         ParsedEntry entry,
         string sourcePath,
-        string blowfishKey)
+        LpkCryptoProfile profile)
     {
         var replacementData = File.ReadAllBytes(sourcePath);
         if (replacementData.Length == 0)
@@ -302,7 +303,7 @@ public static class LpkArchivePatcher
             throw new InvalidDataException($"Replacement file is empty: {sourcePath}");
         }
 
-        var originalData = ReadDecodedEntryPayload(archivePath, entry, blowfishKey);
+        var originalData = ReadDecodedEntryPayload(archivePath, entry, profile);
         var originalKind = PatchContentGuard.Detect(originalData, entry.NormalizedName);
         var replacementKind = PatchContentGuard.Detect(replacementData, sourcePath);
         PatchContentGuard.EnsureCompatibleKinds(
@@ -317,7 +318,7 @@ public static class LpkArchivePatcher
         uint newUnpackedSize;
         if (entry.PackedSize == 0)
         {
-            if (!LpkDbDecryptor.TryEncryptPayload(entry.RawName, replacementData, out storedPayload, out var dbError))
+            if (!LpkDbDecryptor.TryEncryptPayload(entry.RawName, replacementData, profile, out storedPayload, out var dbError))
             {
                 throw new InvalidDataException(
                     $"Failed to prepare DB replacement for '{entry.NormalizedName}': {dbError}");
@@ -333,8 +334,8 @@ public static class LpkArchivePatcher
             var alignedStoredSize = AlignUp(packed.Length, 8);
             var plainStored = new byte[alignedStoredSize];
             Buffer.BlockCopy(packed, 0, plainStored, 0, packed.Length);
-            storedPayload = LpkBlowfishCodec.Encrypt(plainStored, blowfishKey);
-            ValidatePackedRoundTrip(storedPayload, packed.Length, replacementData, blowfishKey);
+            storedPayload = LpkBlowfishCodec.Encrypt(plainStored, profile.BlowfishKey);
+            ValidatePackedRoundTrip(storedPayload, packed.Length, replacementData, profile.BlowfishKey);
 
             newPackedSize = checked((uint)packed.Length);
             newStoredSize = checked((uint)storedPayload.Length);
@@ -376,15 +377,15 @@ public static class LpkArchivePatcher
         }
     }
 
-    private static byte[] ReadDecodedEntryPayload(string archivePath, ParsedEntry entry, string blowfishKey)
+    private static byte[] ReadDecodedEntryPayload(string archivePath, ParsedEntry entry, LpkCryptoProfile profile)
     {
         var storedPayload = ReadStoredPayload(archivePath, entry.Offset, entry.StoredSize);
         if (entry.PackedSize == 0)
         {
-            return LpkDbDecryptor.DecryptPayload(entry.RawName, storedPayload);
+            return LpkDbDecryptor.DecryptPayload(entry.RawName, storedPayload, profile);
         }
 
-        var decryptedStored = LpkBlowfishCodec.Decrypt(storedPayload, blowfishKey);
+        var decryptedStored = LpkBlowfishCodec.Decrypt(storedPayload, profile.BlowfishKey);
         if (entry.PackedSize > decryptedStored.Length)
         {
             throw new InvalidDataException(

@@ -1,3 +1,4 @@
+using LostArk.Archive.Core.Bnk;
 using LostArk.Archive.Core.Ipk;
 using LostArk.Archive.Core.Lpk;
 using LostArk.Archive.Core.Upk;
@@ -33,6 +34,8 @@ public static class ArchiveExtractor
                     out error);
             case ArchiveFormat.Upk:
                 return TryExtractUpk(archivePath, entry, out data, out suggestedRelativePath, out note, out error);
+            case ArchiveFormat.Bnk:
+                return TryExtractBnk(archivePath, entry, out data, out suggestedRelativePath, out note, out error);
             default:
                 error = $"Extraction is not implemented for archive format {format}.";
                 return false;
@@ -85,6 +88,28 @@ public static class ArchiveExtractor
         return value.EndsWith(extension, StringComparison.OrdinalIgnoreCase)
             ? value
             : value + extension;
+    }
+
+    private static bool TryExtractBnk(
+        string archivePath,
+        ArchiveEntryInfo entry,
+        out byte[] data,
+        out string suggestedRelativePath,
+        out string note,
+        out string error)
+    {
+        if (!BnkEntryExtractor.TryExtractEntry(archivePath, entry, out var extracted, out var extractNote, out error))
+        {
+            data = [];
+            suggestedRelativePath = entry.FullPath;
+            note = string.Empty;
+            return false;
+        }
+
+        data = extracted;
+        suggestedRelativePath = EnsureExtension(entry.FullPath, ".wem");
+        note = extractNote;
+        return true;
     }
 
     private static bool TryExtractUpk(

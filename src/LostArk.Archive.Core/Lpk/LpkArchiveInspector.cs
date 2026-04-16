@@ -8,12 +8,12 @@ public static class LpkArchiveInspector
 {
     public const int EntrySize = 528;
     public const int HeaderPaddingSize = 8;
-    public const string DefaultBlowfishKey = "83657ea6ffa1e671375c689a2e99a598";
+    public static readonly string DefaultBlowfishKey = LpkCryptoProfiles.Default.BlowfishKey;
 
     public static ArchiveInspectionResult Inspect(
         string archivePath,
         ArchiveFormat format = ArchiveFormat.Lpk,
-        string blowfishKey = DefaultBlowfishKey)
+        string? blowfishKey = null)
     {
         if (string.IsNullOrWhiteSpace(archivePath))
         {
@@ -26,7 +26,62 @@ public static class LpkArchiveInspector
         }
 
         var fullPath = Path.GetFullPath(archivePath);
-        using var stream = File.OpenRead(fullPath);
+        var profile = LpkCryptoProfileResolver.Resolve(fullPath, blowfishKey);
+        var parsed = ParseArchive(fullPath, profile.BlowfishKey);
+
+        var summary = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["FileCount"] = parsed.FileCount.ToString(),
+            ["IndexSize"] = parsed.IndexSize.ToString(),
+            ["PayloadOffset"] = $"{parsed.PayloadOffset} (0x{parsed.PayloadOffset:x})",
+            ["ArchiveSize"] = parsed.ArchiveSize.ToString(),
+            ["DbLikeEntries"] = parsed.Entries.Count(x => x.PackedSize == 0).ToString(),
+            ["PackedEntries"] = parsed.Entries.Count(x => x.PackedSize != 0).ToString(),
+            ["CryptoProfile"] = profile.Name,
+            ["BlowfishKey"] = profile.BlowfishKey,
+            ["DbCryptoMode"] = profile.DbCryptoMode.ToString(),
+            ["DbKeyHex"] = profile.DbKeyHex
+        };
+
+        return new ArchiveInspectionResult(
+            Format: format,
+            ArchivePath: fullPath,
+            ArchiveSize: parsed.ArchiveSize,
+            Entries: parsed.Entries,
+            Summary: summary);
+    }
+
+    internal static bool CanReadWithBlowfishKey(string archivePath, string blowfishKey)
+    {
+        try
+        {
+            _ = ParseArchive(archivePath, blowfishKey);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static ParsedLpkArchive ParseArchive(string archivePath, string blowfishKey)
+    {
+        if (string.IsNullOrWhiteSpace(archivePath))
+        {
+            throw new ArgumentException("Archive path is required.", nameof(archivePath));
+        }
+
+        if (!File.Exists(archivePath))
+        {
+            throw new FileNotFoundException("Archive file not found.", archivePath);
+        }
+
+        using var stream = File.OpenRead(archivePath);
+        return ParseArchive(stream, blowfishKey);
+    }
+
+    internal static ParsedLpkArchive ParseArchive(Stream stream, string blowfishKey)
+    {
         if (stream.Length < sizeof(uint))
         {
             throw new InvalidDataException("Archive is too small.");
@@ -93,23 +148,12 @@ public static class LpkArchiveInspector
                 $"Payload size mismatch. Computed end={currentOffset}, file size={stream.Length}.");
         }
 
-        var summary = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["FileCount"] = fileCount.ToString(),
-            ["IndexSize"] = indexSize.ToString(),
-            ["PayloadOffset"] = $"{payloadOffset} (0x{payloadOffset:x})",
-            ["ArchiveSize"] = stream.Length.ToString(),
-            ["DbLikeEntries"] = entries.Count(x => x.PackedSize == 0).ToString(),
-            ["PackedEntries"] = entries.Count(x => x.PackedSize != 0).ToString(),
-            ["BlowfishKey"] = blowfishKey
-        };
-
-        return new ArchiveInspectionResult(
-            Format: format,
-            ArchivePath: fullPath,
+        return new ParsedLpkArchive(
+            FileCount: fileCount,
+            IndexSize: indexSize,
+            PayloadOffset: payloadOffset,
             ArchiveSize: stream.Length,
-            Entries: entries,
-            Summary: summary);
+            Entries: entries);
     }
 
     private static string NormalizePath(string rawName, int index)
@@ -125,4 +169,11 @@ public static class LpkArchiveInspector
         var safePath = string.Join('/', parts);
         return string.IsNullOrWhiteSpace(safePath) ? $"entry_{index:D5}.bin" : safePath;
     }
+
+    internal sealed record ParsedLpkArchive(
+        uint FileCount,
+        long IndexSize,
+        long PayloadOffset,
+        long ArchiveSize,
+        IReadOnlyList<ArchiveEntryInfo> Entries);
 }

@@ -114,12 +114,16 @@ public static class IpkFolderIndexer
         if (Directory.Exists(efGameFromGameRoot))
         {
             AddIfExists(Path.Combine(efGameFromGameRoot, "Movies"), "Movies");
+            AddIfExists(Path.Combine(efGameFromGameRoot, "ReleasePC", "Packages", "Movies"), "Movies");
+            AddIfExists(Path.Combine(efGameFromGameRoot, "ExtRes"), "ExtRes");
             AddIfExists(Path.Combine(efGameFromGameRoot, "ReleasePC", "Packages", "ExtRes"), "ExtRes");
         }
 
         if (string.Equals(Path.GetFileName(selectedRoot), "EFGame", StringComparison.OrdinalIgnoreCase))
         {
             AddIfExists(Path.Combine(selectedRoot, "Movies"), "Movies");
+            AddIfExists(Path.Combine(selectedRoot, "ReleasePC", "Packages", "Movies"), "Movies");
+            AddIfExists(Path.Combine(selectedRoot, "ExtRes"), "ExtRes");
             AddIfExists(Path.Combine(selectedRoot, "ReleasePC", "Packages", "ExtRes"), "ExtRes");
         }
 
