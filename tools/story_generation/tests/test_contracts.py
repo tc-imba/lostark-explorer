@@ -168,6 +168,31 @@ class PublicContractTests(unittest.TestCase):
             }.issubset(contracts.SideStoryDocument.__required_keys__)
         )
 
+    def test_full_schema_v2_manifest_and_audit_are_typed(self):
+        self.assertEqual(2, contracts.FULL_SCHEMA_VERSION)
+        self.assertTrue(
+            {
+                "schemaVersion",
+                "generatedAtUtc",
+                "sourceDigest",
+                "counts",
+                "main",
+                "side",
+                "artifacts",
+            }.issubset(contracts.FullManifest.__required_keys__)
+        )
+        self.assertTrue(
+            {
+                "schemaVersion",
+                "generatedAtUtc",
+                "sourceDigest",
+                "coverage",
+                "issues",
+                "candidateContentPassed",
+                "publishable",
+            }.issubset(contracts.FullAuditReport.__required_keys__)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

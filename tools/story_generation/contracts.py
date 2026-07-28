@@ -5,6 +5,9 @@ from __future__ import annotations
 from typing import Literal, NotRequired, TypedDict
 
 
+FULL_SCHEMA_VERSION = 2
+
+
 EvidenceKind = Literal[
     "title",
     "summary",
@@ -537,3 +540,79 @@ class ReleaseAttestation(TypedDict):
     productionBuildDigest: str
     checks: ReleaseChecks
     publishable: Literal[True]
+
+
+class FullManifestCounts(TypedDict):
+    quests: int
+    mainQuests: int
+    nonMainQuests: int
+    mainStorylines: int
+    narrativeSideQuests: int
+    sideStories: int
+    cutscenes: int
+    matches: int
+
+
+class FullManifestMain(TypedDict):
+    manifestPath: str
+    storylineCount: int
+    questCount: int
+
+
+class FullManifestSide(TypedDict):
+    manifestPath: str
+    storyCount: int
+    classifiedNonMainQuestCount: int
+    narrativeQuestCount: int
+
+
+class FullManifestArtifacts(TypedDict):
+    questRoot: str
+    cutsceneRoot: str
+    matchByMainRoot: str
+    matchBySideRoot: str
+    searchIndexPath: str
+    auditReportPath: str
+    allMainJsonPath: str
+    allMainMarkdownPath: str
+    allSideSummariesJsonPath: str
+    allSideSummariesMarkdownPath: str
+    allSideScreenplaysJsonPath: str
+    releaseAttestationPath: NotRequired[str]
+    candidateArtifactDigest: NotRequired[str]
+    auditReportDigest: NotRequired[str]
+    productionBuildDigest: NotRequired[str]
+
+
+class FullManifest(TypedDict):
+    schemaVersion: Literal[2]
+    generatedAtUtc: str
+    sourceDigest: str
+    counts: FullManifestCounts
+    main: FullManifestMain
+    side: FullManifestSide
+    artifacts: FullManifestArtifacts
+
+
+class FullAuditCoverage(TypedDict):
+    quests: str
+    mainQuests: str
+    mainStorylines: str
+    classifiedNonMainQuests: str
+    narrativeSideSummaries: str
+    sideScreenplays: str
+
+
+class FullAuditReport(TypedDict):
+    schemaVersion: Literal[2]
+    generatedAtUtc: str
+    sourceDigest: str
+    coverage: FullAuditCoverage
+    categoryCounts: dict[str, int]
+    matchLevelCounts: dict[str, int]
+    cutsceneCoverage: dict[str, str | int]
+    errorCounts: dict[str, int]
+    warningCounts: dict[str, int]
+    issues: list[AuditIssue]
+    candidateContentPassed: bool
+    publishable: Literal[False]
