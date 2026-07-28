@@ -32,7 +32,7 @@ import struct
 from pathlib import Path
 from typing import Any
 
-from scripts.story_data.loa_tokens import scan_length_prefixed_ascii
+from scripts.story_data.loa_tokens import BinaryCursor, scan_length_prefixed_ascii
 
 
 # ── Constants ─────────────────────────────────────────────────────────────────
@@ -41,6 +41,15 @@ _HEADER_SIZE = 16
 _REF_TAIL_BYTES = 320
 _MIN_STR_LEN = 4
 _MAX_STR_LEN = 120
+
+RELATION_TYPES = {
+    "CEFQuestStartCondition_PrecedeQuest": "precede",
+    "CEFQuestStartCondition_ChoicePrecedeQuest": "choice-precede",
+    "CEFQuestStartCondition_ProgressQuest": "progress",
+    "CEFQuestStartCondition_NoneProgressQuest": "none-progress",
+    "CEFQuestStartCondition_IncompleteQuest": "incomplete",
+    "CEFQuestStartCondition_ExclusiveQuest": "exclusive",
+}
 
 
 # ── Low-level scanner ─────────────────────────────────────────────────────────
@@ -67,6 +76,46 @@ def _scan_tail_references(data: bytes, self_id: int, known_ids: set[int]) -> lis
         if candidate != self_id and candidate in known_ids:
             refs.add(candidate)
     return sorted(refs)
+
+
+def _parse_relationships(
+    data: bytes,
+    tokens: list[tuple[int, str]],
+    known_quest_ids: set[int],
+) -> list[dict[str, Any]]:
+    """Parse quest IDs owned by recognized typed start-condition blocks."""
+    cursor = BinaryCursor(data)
+    relationships: list[dict[str, Any]] = []
+
+    for index, (offset, class_name) in enumerate(tokens):
+        relation_type = RELATION_TYPES.get(class_name)
+        if relation_type is None:
+            continue
+
+        declared_length = cursor.read_u32(offset)
+        payload_start = offset + 4 + declared_length
+        block_end = tokens[index + 1][0] if index + 1 < len(tokens) else len(data)
+        if payload_start > block_end:
+            continue
+
+        quest_ids: list[int] = []
+        for candidate_offset in range(payload_start, block_end - 3, 4):
+            candidate = cursor.read_u32(candidate_offset)
+            if candidate in known_quest_ids and candidate not in quest_ids:
+                quest_ids.append(candidate)
+
+        if quest_ids:
+            relationships.append(
+                {
+                    "type": relation_type,
+                    "className": class_name,
+                    "questIds": quest_ids,
+                    "offset": offset,
+                    "confidence": "typed",
+                }
+            )
+
+    return relationships
 
 
 # ── Stage builder ─────────────────────────────────────────────────────────────
@@ -189,6 +238,7 @@ def parse_loa_bytes(data: bytes, known_quest_ids: set[int] | None = None) -> dic
     if known_quest_ids is None:
         known_quest_ids = set()
     ref_ids = _scan_tail_references(data, quest_id, known_quest_ids)
+    relationships = _parse_relationships(data, tokens, known_quest_ids)
 
     return {
         "questId": quest_id,
@@ -199,6 +249,7 @@ def parse_loa_bytes(data: bytes, known_quest_ids: set[int] | None = None) -> dic
         "successKey": success_key,
         "startConditions": start_conds,
         "referencedQuestIds": ref_ids,
+        "relationships": relationships,
     }
 
 

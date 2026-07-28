@@ -200,6 +200,60 @@ class ParseLoaBytesTests(unittest.TestCase):
         self.assertIn(1002, result["referencedQuestIds"])
         self.assertIn(1003, result["referencedQuestIds"])
 
+    def test_parses_typed_relationship_ids(self):
+        relation_types = {
+            "CEFQuestStartCondition_PrecedeQuest": "precede",
+            "CEFQuestStartCondition_ChoicePrecedeQuest": "choice-precede",
+            "CEFQuestStartCondition_ProgressQuest": "progress",
+            "CEFQuestStartCondition_NoneProgressQuest": "none-progress",
+            "CEFQuestStartCondition_IncompleteQuest": "incomplete",
+            "CEFQuestStartCondition_ExclusiveQuest": "exclusive",
+        }
+
+        for index, (class_name, relation_type) in enumerate(relation_types.items()):
+            with self.subTest(class_name):
+                quest_id = 203000 + index
+                related_id = 204000 + index
+                unrelated_id = 205000 + index
+                prefix = (
+                    _str_block("CEFQuestSeq_StageStart")
+                    + _str_block("CEFQuestSeq_StageStep")
+                    + _str_block("CEFQuestOption_End_TalkNPC")
+                    + _str_block(f"que.{quest_id}.01_01")
+                    + _str_block("CEFQuestSeq_StageEnd")
+                )
+                expected_offset = 16 + len(prefix)
+                condition_payload = (
+                    struct.pack("<I", 1)
+                    + struct.pack("<I", related_id)
+                    + b"\x00" * 12
+                )
+                body = (
+                    prefix
+                    + _str_block(class_name)
+                    + condition_payload
+                    + _str_block("CEFQuestStartCondition_Item")
+                    + struct.pack("<I", unrelated_id)
+                )
+
+                result = parse_loa_bytes(
+                    _make_loa(quest_id, 3, body=body),
+                    known_quest_ids={quest_id, related_id, unrelated_id},
+                )
+
+                self.assertEqual(
+                    [
+                        {
+                            "type": relation_type,
+                            "className": class_name,
+                            "questIds": [related_id],
+                            "offset": expected_offset,
+                            "confidence": "typed",
+                        }
+                    ],
+                    result["relationships"],
+                )
+
 
 class LiveDataSmokeTest(unittest.TestCase):
     """Smoke test against real extracted game files (skipped if not present)."""
