@@ -1,4 +1,9 @@
-import { BookOpenCheck, Menu } from "lucide-react";
+import {
+  BookOpenCheck,
+  Menu,
+  Search,
+  ShieldCheck,
+} from "lucide-react";
 import {
   useCallback,
   useEffect,
@@ -7,7 +12,10 @@ import {
   useState,
 } from "react";
 import { CitationChip } from "./components/CitationChip";
+import { AuditView } from "./components/AuditView";
+import { DownloadMenu } from "./components/DownloadMenu";
 import { ReferenceWorkspace } from "./components/ReferenceWorkspace";
+import { SearchDialog } from "./components/SearchDialog";
 import { ScreenplayView } from "./components/ScreenplayView";
 import { StoryNavigation } from "./components/StoryNavigation";
 import { Button } from "./components/ui/Button";
@@ -29,7 +37,10 @@ import {
 } from "./lib/staticData";
 import type {
   CutsceneSource,
+  CinematicSearchIndex,
+  CinematicSearchIndexEntry,
   EvidenceItem,
+  FullAuditReport,
   MainManifest,
   MainStoryDocument,
   ManifestV2,
@@ -178,6 +189,8 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
     Record<string, CutsceneSource>
   >({});
   const [supplements, setSupplements] = useState<SideMainMatch[]>([]);
+  const [audit, setAudit] = useState<FullAuditReport | null>(null);
+  const [searchOpen, setSearchOpen] = useState(route.kind === "search");
   const [navigationOpen, setNavigationOpen] = useState(false);
   const [referenceOpen, setReferenceOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -189,10 +202,18 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
   const compact = useViewportWidth() < 1280;
 
   useEffect(() => {
-    const onHashChange = () =>
-      setRoute(normalizeRoute(parseHashRoute(window.location.hash)));
+    const onHashChange = () => {
+      const next = normalizeRoute(parseHashRoute(window.location.hash));
+      setRoute(next);
+      setSearchOpen(next.kind === "search");
+    };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  const navigate = useCallback((hash: string) => {
+    window.location.hash = hash;
+    setRoute(normalizeRoute(parseHashRoute(hash)));
   }, []);
 
   useEffect(() => {
@@ -369,6 +390,33 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
     };
   }, [route]);
 
+  useEffect(() => {
+    if (route.kind !== "audit") {
+      return;
+    }
+    let cancelled = false;
+    void loadStaticJson<FullAuditReport>(
+      manifest.artifacts.auditReportPath,
+    )
+      .then((value) => {
+        if (!cancelled) {
+          setAudit(value);
+        }
+      })
+      .catch((loadError) => {
+        if (!cancelled) {
+          setError(
+            loadError instanceof Error
+              ? loadError.message
+              : "无法读取完整审计。",
+          );
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [manifest.artifacts.auditReportPath, route.kind]);
+
   const activeReference =
     route.kind === "main" || route.kind === "side"
       ? route.reference
@@ -424,6 +472,57 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
     return undefined;
   }, [route]);
 
+  const activeStoryKind =
+    screenplay && "sideStory" in screenplay ? "side" : "main";
+  const activeEntry =
+    activeStoryKind === "main"
+      ? mainManifest?.storylines.find(
+          (entry) =>
+            entry.storylineId ===
+            (screenplay && "storyline" in screenplay
+              ? screenplay.storyline.storylineId
+              : ""),
+        )
+      : sideManifest?.stories.find(
+          (entry) =>
+            entry.sideStoryId ===
+            (screenplay && "sideStory" in screenplay
+              ? screenplay.sideStory.sideStoryId
+              : ""),
+        );
+  const loadSearchIndex = useCallback(
+    () =>
+      loadStaticJson<CinematicSearchIndex>(
+        manifest.artifacts.searchIndexPath,
+      ),
+    [manifest.artifacts.searchIndexPath],
+  );
+  const selectSearchResult = useCallback(
+    (result: CinematicSearchIndexEntry) => {
+      setSearchOpen(false);
+      navigate(
+        result.storyKind === "main"
+          ? buildMainHash(result.storyId, {
+              reference: result.reference,
+              shotId: result.shotId,
+            })
+          : buildSideHash(result.storyId, {
+              reference: result.reference,
+              shotId: result.shotId,
+            }),
+      );
+    },
+    [navigate],
+  );
+  const activeContentHash =
+    activeStoryKind === "main" &&
+    screenplay &&
+    "storyline" in screenplay
+      ? buildMainHash(screenplay.storyline.storylineId)
+      : screenplay && "sideStory" in screenplay
+        ? buildSideHash(screenplay.sideStory.sideStoryId)
+        : buildMainHash("1");
+
   if (error) {
     return <div role="alert">{error}</div>;
   }
@@ -476,23 +575,56 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
             <small>MAIN &amp; SIDE SCREENPLAYS</small>
           </div>
         </div>
-        {compact ? (
+        <div className="topbar-tools">
           <Button
-            aria-label="打开剧情参考"
-            onClick={() => setReferenceOpen(true)}
+            aria-label="搜索剧情档案"
+            onClick={() => {
+              setSearchOpen(true);
+              navigate("#/search?q=");
+            }}
             variant="outline"
           >
-            <BookOpenCheck aria-hidden="true" size={15} />
+            <Search aria-hidden="true" size={15} />
+            <span className="tool-label">搜索</span>
           </Button>
-        ) : null}
+          {activeEntry ? (
+            <DownloadMenu
+              activeEntry={activeEntry}
+              manifest={manifest}
+              storyKind={activeStoryKind}
+            />
+          ) : null}
+          {compact ? (
+            <Button
+              aria-label="打开剧情参考"
+              onClick={() => setReferenceOpen(true)}
+              variant="outline"
+            >
+              <BookOpenCheck aria-hidden="true" size={15} />
+              <span className="tool-label">参考</span>
+            </Button>
+          ) : null}
+          <Button
+            aria-label="打开完整审计"
+            onClick={() => navigate("#/audit")}
+            variant="outline"
+          >
+            <ShieldCheck aria-hidden="true" size={15} />
+            <span className="tool-label">审计</span>
+          </Button>
+        </div>
       </header>
       <div className="workspace">
         <div className="desktop-navigation">{navigation}</div>
-        <ScreenplayView
-          activeShotId={activeShotId}
-          document={screenplay}
-          renderCitation={renderCitation}
-        />
+        {route.kind === "audit" && audit ? (
+          <AuditView audit={audit} />
+        ) : (
+          <ScreenplayView
+            activeShotId={activeShotId}
+            document={screenplay}
+            renderCitation={renderCitation}
+          />
+        )}
         <div className="desktop-evidence">{references}</div>
       </div>
       {compact ? (
@@ -505,6 +637,19 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
           {references}
         </Sheet>
       ) : null}
+      <SearchDialog
+        initialQuery={route.kind === "search" ? route.query : ""}
+        loadIndex={loadSearchIndex}
+        manifest={manifest}
+        onOpenChange={(open) => {
+          setSearchOpen(open);
+          if (!open && route.kind === "search") {
+            navigate(activeContentHash);
+          }
+        }}
+        onSelect={selectSearchResult}
+        open={searchOpen}
+      />
     </div>
   );
 }

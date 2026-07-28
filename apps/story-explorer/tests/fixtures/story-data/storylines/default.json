@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "storyline": {
+    "storylineId": "fixture",
+    "groupIds": [],
+    "slug": "fixture",
+    "displayTitle": "剧情档案",
+    "questIds": [101001],
+    "orderBasis": "numeric",
+    "orderNotes": []
+  },
+  "synopsisZh": "该测试路线验证静态剧情页面可以独立加载。",
+  "questIds": [101001],
+  "scenes": [
+    {
+      "sceneId": "scene-fixture",
+      "storylineId": "fixture",
+      "sequence": 1,
+      "headingZh": "外景 · 阿克拉西亚 · 日",
+      "questIds": [101001],
+      "blocks": [
+        {
+          "blockId": "block-fixture",
+          "type": "action",
+          "textZh": "冒险者继续沿着被记录的故事线前行。",
+          "provenance": {"mode":"verbatim","evidenceIds":["Q101001:summary:01"],"questIds":[101001]}
+        }
+      ]
+    }
+  ],
+  "appendix": [],
+  "dispositions": [
+    {"evidenceId":"Q101001:summary:01","questId":101001,"destination":"screenplay","blockIds":["block-fixture"]}
+  ],
+  "metrics": {
+    "questCount": 30,
+    "sceneCoveredQuestCount": 30,
+    "totalEvidenceItems": 1,
+    "disposedEvidenceItems": 1,
+    "adaptationCounts": {},
+    "characterCounts": {"known":0,"inferred":0,"unknown":0}
+  }
+}

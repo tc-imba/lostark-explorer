@@ -532,3 +532,44 @@ export interface SourceReference {
   refId: string;
   itemId: string;
 }
+
+export type CinematicSearchKind =
+  | "main-screenplay"
+  | "side-screenplay"
+  | "quest-evidence"
+  | "cutscene-evidence"
+  | "supplement";
+
+export interface CinematicSearchIndexEntry {
+  id: string;
+  kind: CinematicSearchKind;
+  titleZh: string;
+  textZh: string;
+  storyKind: StoryKind;
+  storyId: string;
+  shotId?: string;
+  reference?: SourceReference;
+}
+
+export interface CinematicSearchIndex {
+  schemaVersion: 2;
+  results: CinematicSearchIndexEntry[];
+}
+
+export interface FullAuditReport {
+  schemaVersion: 2;
+  sourceDigest: string;
+  coverage: {
+    quests: string;
+    mainQuests: string;
+    mainStorylines: string;
+    classifiedNonMainQuests: string;
+    narrativeSideSummaries: string;
+    sideScreenplays: string;
+  };
+  categoryCounts?: Record<string, number>;
+  matchLevelCounts: Record<string, number>;
+  issues: AuditIssue[];
+  candidateContentPassed: boolean;
+  publishable?: boolean;
+}

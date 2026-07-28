@@ -7,6 +7,8 @@ import quest818001 from "../../tests/fixtures/story-data/evidence/Q818001.json";
 import type {
   AuditReport,
   CutsceneSource,
+  CinematicSearchIndex,
+  FullAuditReport,
   MainManifest,
   MainStoryDocument,
   Manifest,
@@ -101,6 +103,11 @@ const cinematicManifest: ManifestV2 = {
   artifacts: {
     searchIndexPath: "search-index.json",
     auditReportPath: "audit-report.json",
+    allMainJsonPath: "downloads/all-main.json",
+    allMainMarkdownPath: "downloads/all-main.md",
+    allSideSummariesJsonPath: "downloads/all-side-summaries.json",
+    allSideSummariesMarkdownPath: "downloads/all-side-summaries.md",
+    allSideScreenplaysJsonPath: "downloads/all-side-screenplays.json",
   },
 };
 
@@ -386,6 +393,87 @@ const cinematicMatchShard: MatchShard = {
   ],
 };
 
+const cinematicSearchIndex: CinematicSearchIndex = {
+  schemaVersion: 2,
+  results: [
+    {
+      id: "side-S100",
+      kind: "side-screenplay",
+      titleZh: "守望者的请求",
+      textZh: "守望者回忆灾祸前夜。",
+      storyKind: "side",
+      storyId: "S100",
+    },
+    {
+      id: "quest-Q100",
+      kind: "quest-evidence",
+      titleZh: "守望者任务",
+      textZh: "守望者看见红光从边境升起。",
+      storyKind: "side",
+      storyId: "S100",
+      shotId: "shot-S100-001",
+      reference: {
+        type: "quest",
+        refId: "Q100",
+        itemId: "Q100:summary:0001",
+      },
+    },
+    {
+      id: "supplement-S100",
+      kind: "supplement",
+      titleZh: "守望者补充",
+      textZh: "共享区域与角色，并得到文本支持。",
+      storyKind: "main",
+      storyId: "1",
+      shotId: "shot-1-001",
+      reference: {
+        type: "supplement",
+        refId: "S100",
+        itemId: "match-S100-shot-1-001",
+      },
+    },
+    {
+      id: "cutscene-C1",
+      kind: "cutscene-evidence",
+      titleZh: "边境过场",
+      textZh: "边境的风已经变了。",
+      storyKind: "main",
+      storyId: "1",
+      shotId: "shot-1-001",
+      reference: {
+        type: "cutscene",
+        refId: "C1",
+        itemId: "C1:dialogue:0001",
+      },
+    },
+  ],
+};
+
+const cinematicAudit: FullAuditReport = {
+  schemaVersion: 2,
+  sourceDigest: cinematicManifest.sourceDigest,
+  coverage: {
+    quests: "4006 / 4006",
+    mainQuests: "631 / 631",
+    mainStorylines: "22 / 22",
+    classifiedNonMainQuests: "3375 / 3375",
+    narrativeSideSummaries: "3325 / 3325",
+    sideScreenplays: "1905 / 1905",
+  },
+  categoryCounts: {
+    "narrative-world": 3172,
+    alternate: 136,
+  },
+  matchLevelCounts: {
+    confirmed: 1,
+    high: 1,
+    thematic: 1,
+  },
+  issues: [],
+  candidateContentPassed: true,
+  publishable: false,
+};
+
 const cinematicPayloads = new Map<string, unknown>([
   ["story-data/manifest.json", cinematicManifest],
   ["story-data/main/manifest.json", cinematicMainManifest],
@@ -395,6 +483,8 @@ const cinematicPayloads = new Map<string, unknown>([
   ["story-data/quests/Q1.json", cinematicQuest1],
   ["story-data/quests/Q100.json", cinematicQuest100],
   ["story-data/cutscenes/C1.json", cinematicCutscene],
+  ["story-data/search-index.json", cinematicSearchIndex],
+  ["story-data/audit-report.json", cinematicAudit],
   ["story-data/matches/by-main/1.json", cinematicMatchShard],
   [
     "story-data/matches/by-side/S100.json",
