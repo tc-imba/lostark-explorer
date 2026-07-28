@@ -11,6 +11,7 @@ import sys
 import tempfile
 import warnings
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Sequence
@@ -21,6 +22,7 @@ from .export import (
     candidate_tree_digest,
     export_candidate,
     export_main_candidate,
+    export_side_candidate,
     file_digest,
     publication_release_lock_path,
     production_tree_digest,
@@ -48,6 +50,17 @@ from .screenplay import (
     build_storyline_document,
     reconcile_storyline_document,
 )
+from .side_classification import classify_side_quest
+from .side_graph import build_side_story_graph
+from .side_matching import match_side_story
+from .side_prompts import (
+    SIDE_SCREENPLAY_PROMPT_VERSION,
+    SIDE_SUMMARY_PROMPT_VERSION,
+    side_quest_source_digest,
+    validate_side_quest_summary,
+)
+from .side_screenplay import build_side_document, normalize_side_quests
+from .side_validation import validate_all_side
 from .validation import (
     build_candidate_audit,
     validate_release_attestation,
@@ -86,6 +99,17 @@ MAIN_STORYLINE_TITLES = {
     "20": "秩序与混沌之后：继承意志，继续前行",
 }
 MAIN_ASSEMBLY_VERSION = "main-deterministic-v2"
+SIDE_ASSEMBLY_VERSION = "side-deterministic-v1"
+SIDE_MATCH_VERSION = "side-match-v2"
+_SIDE_NARRATIVE_CATEGORIES = {
+    "narrative-world",
+    "narrative-character",
+    "narrative-journey",
+    "narrative-affinity",
+    "narrative-class",
+    "narrative-event",
+    "alternate",
+}
 
 
 class StoryPipeline:
@@ -184,6 +208,12 @@ class StoryPipeline:
         self.verification_commands = (
             verification_commands or self._default_verification_commands()
         )
+        self._last_side_cache_keys: dict[str, str] = {}
+        self._side_graph_cache: tuple[
+            list[dict[str, Any]],
+            dict[int, dict[str, Any]],
+            Any,
+        ] | None = None
 
     def _default_verification_commands(
         self,
@@ -877,6 +907,796 @@ class StoryPipeline:
             documents[0],
             source_indexes[storyline_id],
         )
+
+    def _side_quests(self) -> list[dict[str, Any]]:
+        return sorted(
+            (
+                quest
+                for quest in self.corpus.get("quests") or []
+                if quest.get("classification") == "non-main"
+            ),
+            key=lambda item: int(item["questId"]),
+        )
+
+    @staticmethod
+    def _public_side_classification(value: Any) -> dict[str, Any]:
+        raw = asdict(value)
+        return {
+            "questId": raw["quest_id"],
+            "category": raw["category"],
+            "narrative": raw["narrative"],
+            "repeatable": raw["repeatable"],
+            "historicalEvent": raw["historical_event"],
+            "classKeys": raw["class_keys"],
+            "confidence": raw["confidence"],
+            "reasonZh": raw["reason_zh"],
+            "evidenceIds": raw["evidence_ids"],
+            "rowDispositions": raw["row_dispositions"],
+        }
+
+    def cache_key_for_side_classification(self, quest_id: int) -> str:
+        quest = self.quest_index[int(quest_id)]
+        return self.cache.make_key(
+            "side-classification",
+            {
+                "sourceDigest": self.corpus.get("sourceDigest"),
+                "quest": quest,
+            },
+            {"version": "side-classification-v1"},
+        )
+
+    def cache_key_for_side_summary(self, quest_id: int) -> str:
+        quest = self.quest_index[int(quest_id)]
+        return self.cache.make_key(
+            "side-summary",
+            {
+                "sourceDigest": self.corpus.get("sourceDigest"),
+                "quest": quest,
+                "characterIds": quest.get("characterIds") or [],
+            },
+            {"promptVersion": SIDE_SUMMARY_PROMPT_VERSION},
+        )
+
+    def _side_classification(
+        self,
+        quest: dict[str, Any],
+        *,
+        no_cache: bool,
+    ) -> dict[str, Any]:
+        quest_id = int(quest["questId"])
+        key = self.cache_key_for_side_classification(quest_id)
+        self._last_side_cache_keys[f"side-classification:{quest_id}"] = key
+        if not no_cache:
+            cached = self.cache.get(key)
+            if (
+                isinstance(cached, dict)
+                and cached.get("questId") == quest_id
+                and cached.get("category")
+            ):
+                return cached
+        result = self._public_side_classification(
+            classify_side_quest(quest)
+        )
+        if not no_cache:
+            self.cache.put(key, result)
+        return result
+
+    def _side_character_catalog(
+        self,
+        quest: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        ids = {str(value) for value in quest.get("characterIds") or []}
+        return [
+            character
+            for character_id, character in self.main_character_index.items()
+            if character_id in ids
+        ]
+
+    def _deterministic_side_summary(
+        self,
+        quest: dict[str, Any],
+        classification: dict[str, Any],
+    ) -> dict[str, Any]:
+        narrative_rows = [
+            row
+            for row in classification.get("rowDispositions") or []
+            if row.get("destination") == "narrative"
+            and str(row.get("retainedTextZh") or "").strip()
+        ]
+        facts = [
+            {
+                "textZh": str(row["retainedTextZh"]),
+                "evidenceIds": [str(row["evidenceId"])],
+            }
+            for row in narrative_rows
+        ]
+        if not facts:
+            raise RuntimeError(
+                f"narrative side quest has no narrative facts: "
+                f"{quest['questId']}"
+            )
+        short_parts = []
+        for fact in facts:
+            text = fact["textZh"]
+            if text not in short_parts:
+                short_parts.append(text)
+            if len(short_parts) == 2:
+                break
+        evidence_id = facts[0]["evidenceIds"][0]
+        characters = []
+        for character in self._side_character_catalog(quest):
+            display_name = str(character.get("displayName") or "")
+            if not display_name or display_name == "阿曼":
+                continue
+            characters.append(
+                {
+                    "characterId": str(character["characterId"]),
+                    "displayName": display_name,
+                    "status": "known",
+                    "confidence": 1.0,
+                    "evidenceIds": [evidence_id],
+                    "rationaleZh": "任务来源提供国服角色目录标识。",
+                }
+            )
+        return {
+            "questId": int(quest["questId"]),
+            "shortSummaryZh": "；".join(short_parts),
+            "facts": facts,
+            "characters": characters,
+            "sourceDigest": side_quest_source_digest(quest),
+        }
+
+    def _side_summary(
+        self,
+        quest: dict[str, Any],
+        classification: dict[str, Any],
+        *,
+        no_cache: bool,
+    ) -> dict[str, Any]:
+        quest_id = int(quest["questId"])
+        key = self.cache_key_for_side_summary(quest_id)
+        self._last_side_cache_keys[f"side-summary:{quest_id}"] = key
+        validation_quest = {
+            **quest,
+            "_characterCatalog": self._side_character_catalog(quest),
+        }
+        if not no_cache:
+            cached = self.cache.get(key)
+            if (
+                isinstance(cached, dict)
+                and not validate_side_quest_summary(cached, validation_quest)
+            ):
+                return cached
+        summary = self._deterministic_side_summary(
+            quest,
+            classification,
+        )
+        errors = validate_side_quest_summary(summary, validation_quest)
+        if errors:
+            raise RuntimeError(
+                f"side summary validation failed for {quest_id}: "
+                + "; ".join(errors)
+            )
+        if not no_cache:
+            self.cache.put(key, summary)
+        return summary
+
+    @staticmethod
+    def _side_alternates(
+        quests: list[dict[str, Any]],
+    ) -> dict[int, list[int]]:
+        result: dict[int, list[int]] = {}
+        for quest in quests:
+            quest_id = int(quest["questId"])
+            for group_id in quest.get("alternateGroupIds") or []:
+                result.setdefault(int(group_id), []).append(quest_id)
+        return {
+            group_id: sorted(set(quest_ids))
+            for group_id, quest_ids in result.items()
+        }
+
+    def _side_graph_parts(
+        self,
+    ) -> tuple[
+        list[dict[str, Any]],
+        dict[int, dict[str, Any]],
+        Any,
+    ]:
+        if self._side_graph_cache is not None:
+            return self._side_graph_cache
+        quests = self._side_quests()
+        classifications = {
+            int(quest["questId"]): self._public_side_classification(
+                classify_side_quest(quest)
+            )
+            for quest in quests
+        }
+        narrative_quests = [
+            quest
+            for quest in quests
+            if classifications[int(quest["questId"])].get("narrative")
+            or classifications[int(quest["questId"])].get("category")
+            in _SIDE_NARRATIVE_CATEGORIES
+        ]
+        graph = build_side_story_graph(
+            narrative_quests,
+            self._side_alternates(narrative_quests),
+        )
+        self._side_graph_cache = (
+            narrative_quests,
+            classifications,
+            graph,
+        )
+        return self._side_graph_cache
+
+    def cache_key_for_side_story(self, side_story_id: str) -> str:
+        narrative_quests, _, graph = self._side_graph_parts()
+        definition = next(
+            (
+                item
+                for item in graph.stories
+                if item.side_story_id == side_story_id
+            ),
+            None,
+        )
+        if definition is None:
+            raise RuntimeError(
+                f"requested side story does not exist: {side_story_id}"
+            )
+        quest_by_id = {
+            int(quest["questId"]): quest for quest in narrative_quests
+        }
+        quests = [
+            quest_by_id[quest_id]
+            for quest_id in definition.ordered_quest_ids
+        ]
+        cutscene_ids = {
+            cutscene_id
+            for quest in quests
+            for cutscene_id in quest.get("cutsceneIds") or []
+        }
+        cutscenes = [
+            item
+            for item in self.corpus.get("cutscenes") or []
+            if item.get("status") == "confirmed"
+            and item.get("cutsceneId") in cutscene_ids
+        ]
+        return self.cache.make_key(
+            "side-screenplay",
+            {
+                "sourceDigest": self.corpus.get("sourceDigest"),
+                "definition": asdict(definition),
+                "quests": quests,
+                "cutscenes": cutscenes,
+            },
+            {
+                "promptVersion": SIDE_SCREENPLAY_PROMPT_VERSION,
+                "assemblyVersion": SIDE_ASSEMBLY_VERSION,
+            },
+        )
+
+    @staticmethod
+    def _main_candidate_documents(
+        main_root: str | Path,
+    ) -> tuple[list[dict[str, Any]], dict[str, str]]:
+        root = Path(main_root)
+        manifest_path = root / "main" / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        documents = []
+        digests = {}
+        for entry in manifest.get("storylines") or []:
+            storyline_id = str(entry["storylineId"])
+            path = root / str(entry["storyPath"])
+            documents.append(
+                json.loads(path.read_text(encoding="utf-8"))
+            )
+            digests[storyline_id] = file_digest(path)
+        return documents, digests
+
+    def _main_match_index(
+        self,
+        documents: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        quest_index = {
+            int(quest["questId"]): quest
+            for quest in self.corpus.get("quests") or []
+        }
+        result = []
+        for storyline_order, document in enumerate(documents, 1):
+            storyline_id = str(
+                document["storyline"]["storylineId"]
+            )
+            for scene in document.get("scenes") or []:
+                for shot in scene.get("shots") or []:
+                    evidence_ids = (
+                        (shot.get("provenance") or {}).get(
+                            "questEvidenceIds"
+                        )
+                        or []
+                    )
+                    quest_ids = sorted(
+                        {
+                            int(match.group(1))
+                            for evidence_id in evidence_ids
+                            if (
+                                match := re.match(
+                                    r"^Q(\d+):",
+                                    str(evidence_id),
+                                )
+                            )
+                        }
+                    )
+                    if not quest_ids:
+                        quest_ids = [
+                            int(value)
+                            for value in scene.get("questIds") or []
+                        ]
+                    sources = [
+                        quest_index[quest_id]
+                        for quest_id in quest_ids
+                        if quest_id in quest_index
+                    ]
+                    characters = {
+                        str(value)
+                        for source in sources
+                        for value in source.get("characterIds") or []
+                    }
+                    for character in shot.get("characters") or []:
+                        characters.update(
+                            {
+                                str(character.get("characterId") or ""),
+                                str(character.get("displayName") or ""),
+                            }
+                        )
+                    result.append(
+                        {
+                            "storylineId": storyline_id,
+                            "sceneId": scene.get("sceneId"),
+                            "shotId": shot.get("shotId"),
+                            "questIds": quest_ids,
+                            "zones": sorted(
+                                {
+                                    int(value)
+                                    for source in sources
+                                    for value in source.get("zones") or []
+                                }
+                            ),
+                            "characters": sorted(
+                                value for value in characters if value
+                            ),
+                            "entities": sorted(
+                                {
+                                    str(value)
+                                    for source in sources
+                                    for value in source.get(
+                                        "triggerUnitIds"
+                                    )
+                                    or []
+                                }
+                            ),
+                            "textZh": " ".join(
+                                str(block.get("textZh") or "")
+                                for block in shot.get("blocks") or []
+                            ),
+                            "chronology": (
+                                storyline_order * 100000
+                                + int(scene.get("sequence") or 0) * 100
+                                + int(shot.get("sequence") or 0)
+                            ),
+                        }
+                    )
+        return result
+
+    def cache_key_for_side_match(
+        self,
+        side_story_id: str,
+        *,
+        main_root: str | Path | None = None,
+    ) -> str:
+        if main_root is None:
+            remembered = self._last_side_cache_keys.get(
+                f"side-match:{side_story_id}"
+            )
+            if remembered is None:
+                raise RuntimeError(
+                    "main_root is required before side matching has run"
+                )
+            return remembered
+        _, main_digests = self._main_candidate_documents(main_root)
+        return self.cache.make_key(
+            "side-match",
+            {
+                "sourceDigest": self.corpus.get("sourceDigest"),
+                "sideStoryId": side_story_id,
+                "mainDocumentDigests": main_digests,
+            },
+            {"version": SIDE_MATCH_VERSION},
+        )
+
+    def invalidate_side_quest_cache(self, quest_id: int) -> bool:
+        return any(
+            (
+                self.cache.delete(
+                    self.cache_key_for_side_classification(quest_id)
+                ),
+                self.cache.delete(self.cache_key_for_side_summary(quest_id)),
+            )
+        )
+
+    def invalidate_side_story_cache(self, side_story_id: str) -> bool:
+        return self.cache.delete(
+            self.cache_key_for_side_story(side_story_id)
+        )
+
+    def invalidate_side_match_cache(
+        self,
+        side_story_id: str,
+        *,
+        main_root: str | Path | None = None,
+    ) -> bool:
+        return self.cache.delete(
+            self.cache_key_for_side_match(
+                side_story_id,
+                main_root=main_root,
+            )
+        )
+
+    @staticmethod
+    def _public_side_match(value: Any) -> dict[str, Any]:
+        raw = asdict(value)
+        target = raw["target"]
+        return {
+            "sideStoryId": raw["side_story_id"],
+            "level": raw["level"],
+            "target": {
+                "storylineId": target["storyline_id"],
+                "sceneId": target["scene_id"],
+                "shotId": target["shot_id"],
+            },
+            "placement": raw["placement"],
+            "supplementType": raw["supplement_type"],
+            "explanationZh": raw["explanation_zh"],
+            "evidenceSignals": raw["evidence_signals"],
+            "availabilityWarnings": raw["availability_warnings"],
+            "defaultRecommendation": raw["default_recommendation"],
+        }
+
+    @staticmethod
+    def _select_side_matches(
+        matches: list[dict[str, Any]],
+        *,
+        thematic_limit: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Retain every recommendation and only a bounded thematic appendix."""
+        defaults = [
+            item
+            for item in matches
+            if item.get("defaultRecommendation") is True
+        ]
+        thematic = [
+            item
+            for item in matches
+            if item.get("defaultRecommendation") is not True
+            and item.get("level") == "thematic"
+        ][:thematic_limit]
+        if not defaults and not thematic:
+            thematic = [
+                item
+                for item in matches
+                if item.get("defaultRecommendation") is not True
+            ][:1]
+        return [*defaults, *thematic]
+
+    def _side_match_input(
+        self,
+        document: dict[str, Any],
+        quests: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        relationships = []
+        for quest in quests:
+            quest_id = int(quest["questId"])
+            for relationship in quest.get("relationships") or []:
+                if relationship.get("confidence") != "typed":
+                    continue
+                for target_id in relationship.get("questIds") or []:
+                    relationships.append(
+                        {
+                            "sourceQuestId": quest_id,
+                            "targetQuestId": int(target_id),
+                            "type": str(
+                                relationship.get("type") or ""
+                            ),
+                            "evidenceId": (
+                                f"Q{quest_id}:relationship:"
+                                f"{int(relationship.get('offset') or 0)}"
+                            ),
+                        }
+                    )
+        character_values = {
+            str(value)
+            for quest in quests
+            for value in quest.get("characterIds") or []
+        }
+        for scene in document.get("scenes") or []:
+            for shot in scene.get("shots") or []:
+                for character in shot.get("characters") or []:
+                    character_values.update(
+                        {
+                            str(character.get("characterId") or ""),
+                            str(character.get("displayName") or ""),
+                        }
+                    )
+        return {
+            "sideStoryId": document["sideStory"]["sideStoryId"],
+            "questRelationships": relationships,
+            "zones": sorted(
+                {
+                    int(value)
+                    for quest in quests
+                    for value in quest.get("zones") or []
+                }
+            ),
+            "characters": sorted(
+                value for value in character_values if value
+            ),
+            "entities": sorted(
+                {
+                    str(value)
+                    for quest in quests
+                    for value in quest.get("triggerUnitIds") or []
+                }
+            ),
+            "summaryZh": document.get("fullSummaryZh") or "",
+            "availability": document.get("availability") or {},
+        }
+
+    def run_side(
+        self,
+        *,
+        main_root: str | Path,
+        no_cache: bool = False,
+    ) -> dict[str, Any]:
+        main_documents, main_digests_before = (
+            self._main_candidate_documents(main_root)
+        )
+        main_index = self._main_match_index(main_documents)
+        side_quests = self._side_quests()
+        classifications = {
+            int(quest["questId"]): self._side_classification(
+                quest,
+                no_cache=no_cache,
+            )
+            for quest in side_quests
+        }
+        narrative_quests = [
+            quest
+            for quest in side_quests
+            if classifications[int(quest["questId"])].get("narrative")
+            or classifications[int(quest["questId"])].get("category")
+            in _SIDE_NARRATIVE_CATEGORIES
+        ]
+        summaries = {
+            int(quest["questId"]): self._side_summary(
+                quest,
+                classifications[int(quest["questId"])],
+                no_cache=no_cache,
+            )
+            for quest in narrative_quests
+        }
+        graph = build_side_story_graph(
+            narrative_quests,
+            self._side_alternates(narrative_quests),
+        )
+        quest_by_id = {
+            int(quest["questId"]): quest for quest in narrative_quests
+        }
+        documents: dict[str, dict[str, Any]] = {}
+        matches: dict[str, list[dict[str, Any]]] = {}
+        for definition in graph.stories:
+            side_story_id = definition.side_story_id
+            quests = [
+                quest_by_id[quest_id]
+                for quest_id in definition.ordered_quest_ids
+            ]
+            cutscene_ids = {
+                cutscene_id
+                for quest in quests
+                for cutscene_id in quest.get("cutsceneIds") or []
+            }
+            cutscenes = [
+                item
+                for item in self.corpus.get("cutscenes") or []
+                if item.get("status") == "confirmed"
+                and item.get("cutsceneId") in cutscene_ids
+            ]
+            story_key = self.cache_key_for_side_story(side_story_id)
+            self._last_side_cache_keys[
+                f"side-story:{side_story_id}"
+            ] = story_key
+            document = None if no_cache else self.cache.get(story_key)
+            if not (
+                isinstance(document, dict)
+                and (
+                    document.get("sideStory") or {}
+                ).get("sideStoryId")
+                == side_story_id
+            ):
+                normalized_quests = normalize_side_quests(quests)
+                pseudo_storyline = {
+                    "storylineId": side_story_id,
+                    "groupIds": [],
+                    "slug": side_story_id,
+                    "displayTitle": normalized_quests[0]["title"],
+                    "questIds": list(definition.ordered_quest_ids),
+                }
+                source = self._main_source(
+                    pseudo_storyline,
+                    normalized_quests,
+                    cutscenes,
+                )
+                assembly = self._deterministic_main_assembly(
+                    pseudo_storyline,
+                    normalized_quests,
+                    cutscenes,
+                    source,
+                )
+                errors = validate_main_assembly(assembly, source)
+                if errors:
+                    raise RuntimeError(
+                        f"side assembly validation failed for "
+                        f"{side_story_id}: "
+                        + "; ".join(errors)
+                    )
+                document = build_side_document(
+                    definition=definition,
+                    quests=quests,
+                    summaries=summaries,
+                    cutscenes=cutscenes,
+                    assembly=assembly,
+                )
+                if not no_cache:
+                    self.cache.put(story_key, document)
+            documents[side_story_id] = document
+
+            match_key = self.cache.make_key(
+                "side-match",
+                {
+                    "sourceDigest": self.corpus.get("sourceDigest"),
+                    "sideStoryId": side_story_id,
+                    "mainDocumentDigests": main_digests_before,
+                },
+                {"version": SIDE_MATCH_VERSION},
+            )
+            self._last_side_cache_keys[
+                f"side-match:{side_story_id}"
+            ] = match_key
+            cached_matches = None if no_cache else self.cache.get(match_key)
+            if not isinstance(cached_matches, list):
+                public_matches = self._select_side_matches(
+                    [
+                        self._public_side_match(item)
+                        for item in match_side_story(
+                            self._side_match_input(document, quests),
+                            main_index,
+                        )
+                    ]
+                )
+                if not no_cache:
+                    self.cache.put(match_key, public_matches)
+            else:
+                public_matches = self._select_side_matches(cached_matches)
+            matches[side_story_id] = public_matches
+
+        audit = validate_all_side(
+            source=self.corpus,
+            classifications=classifications,
+            summaries=summaries,
+            stories=list(documents.values()),
+            matches=matches,
+        )
+        _, main_digests_after = self._main_candidate_documents(main_root)
+        unchanged = main_digests_before == main_digests_after
+        audit["integrity"] = {
+            "mainDocumentDigestsUnchanged": unchanged,
+            "mainDocumentDigests": main_digests_before,
+        }
+        if not unchanged:
+            audit["issues"].append(
+                {
+                    "code": "main-document-mutated-by-side-matching",
+                    "severity": "error",
+                    "messageZh": "支线匹配过程改写了主线电影剧本。",
+                }
+            )
+            audit["candidateContentPassed"] = False
+        export_side_candidate(
+            self.public_root,
+            corpus=self.corpus,
+            classifications=classifications,
+            summaries=summaries,
+            documents=documents,
+            matches=matches,
+            audit=audit,
+            main_document_digests=main_digests_before,
+        )
+        return {
+            "classifications": classifications,
+            "summaries": summaries,
+            "documents": documents,
+            "matches": matches,
+            "audit": audit,
+            "outputPath": str(self.public_root),
+        }
+
+    def validate_side(
+        self,
+        *,
+        main_root: str | Path,
+    ) -> dict[str, Any]:
+        manifest = json.loads(
+            (self.public_root / "side" / "manifest.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        classifications = {}
+        summaries = {}
+        for quest in self._side_quests():
+            quest_id = int(quest["questId"])
+            shard = json.loads(
+                (
+                    self.public_root
+                    / "side"
+                    / "quests"
+                    / f"Q{quest_id}.json"
+                ).read_text(encoding="utf-8")
+            )
+            classifications[quest_id] = shard["classification"]
+            if shard.get("summary") is not None:
+                summaries[quest_id] = shard["summary"]
+        documents = [
+            json.loads(
+                (
+                    self.public_root / str(entry["storyPath"])
+                ).read_text(encoding="utf-8")
+            )
+            for entry in manifest.get("stories") or []
+        ]
+        matches = {}
+        for document in documents:
+            side_story_id = document["sideStory"]["sideStoryId"]
+            shard = json.loads(
+                (
+                    self.public_root
+                    / "matches"
+                    / "by-side"
+                    / f"{side_story_id}.json"
+                ).read_text(encoding="utf-8")
+            )
+            matches[side_story_id] = shard.get("matches") or []
+        report = validate_all_side(
+            source=self.corpus,
+            classifications=classifications,
+            summaries=summaries,
+            stories=documents,
+            matches=matches,
+        )
+        _, current_main_digests = self._main_candidate_documents(main_root)
+        expected_main_digests = manifest.get("mainDocumentDigests") or {}
+        unchanged = current_main_digests == expected_main_digests
+        report["integrity"] = {
+            "mainDocumentDigestsUnchanged": unchanged,
+            "mainDocumentDigests": current_main_digests,
+        }
+        if not unchanged:
+            report["issues"].append(
+                {
+                    "code": "main-document-digest-mismatch",
+                    "severity": "error",
+                    "messageZh": "主线电影剧本与支线匹配时记录的版本不一致。",
+                }
+            )
+            report["candidateContentPassed"] = False
+        return report
 
     def _ordered_storylines(
         self, mode: str, storyline_id: str | None

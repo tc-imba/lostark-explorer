@@ -87,6 +87,45 @@ class CliIntegrationTests(unittest.TestCase):
         self.assertEqual(["main:1"], generate.invalidate)
         self.assertEqual("validate-main", validate.mode)
 
+    def test_cli_accepts_side_generation_validation_and_targeted_invalidation(self):
+        generate = cli._parser().parse_args(
+            [
+                "generate-side",
+                "--source",
+                "story-sources.json",
+                "--main-root",
+                "main-candidate",
+                "--invalidate",
+                "side-quest:101",
+                "--invalidate",
+                "side-story:S100",
+                "--invalidate",
+                "side-match:S100",
+            ]
+        )
+        validate = cli._parser().parse_args(
+            [
+                "validate-side",
+                "--source",
+                "story-sources.json",
+                "--main-root",
+                "main-candidate",
+            ]
+        )
+
+        self.assertEqual("generate-side", generate.mode)
+        self.assertEqual("story-sources.json", str(generate.source))
+        self.assertEqual("main-candidate", str(generate.main_root))
+        self.assertEqual(
+            [
+                "side-quest:101",
+                "side-story:S100",
+                "side-match:S100",
+            ],
+            generate.invalidate,
+        )
+        self.assertEqual("validate-side", validate.mode)
+
     def test_cli_repair_validator_binds_model_metadata_to_exact_source(self):
         storyline, quests = source_fixture()
         validator = cli._editorial_validator(storyline, quests)

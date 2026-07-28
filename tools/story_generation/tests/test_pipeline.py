@@ -17,6 +17,7 @@ from tools.story_generation.export import (
     candidate_tree_digest,
     export_candidate,
     export_main_candidate,
+    export_side_candidate,
     file_digest,
     production_tree_digest,
     render_main_story_markdown,
@@ -227,6 +228,231 @@ def synthetic_main_corpus(source_digest="sha256:main-source-fixture"):
     }
 
 
+def synthetic_side_corpus():
+    def evidence(quest_id, kind, ordinal, text):
+        return {
+            "evidenceId": f"Q{quest_id}:{kind}:{ordinal:04d}",
+            "questId": quest_id,
+            "kind": kind,
+            "rawChinese": text,
+            "sourceOrder": ordinal - 1,
+        }
+
+    return {
+        "schemaVersion": 2,
+        "sourceDigest": "sha256:side-source-fixture",
+        "counts": {
+            "quests": 4,
+            "main": 1,
+            "nonMain": 3,
+            "cutscenes": 1,
+            "characters": 1,
+        },
+        "quests": [
+            {
+                "questId": 1,
+                "classification": "main",
+                "isMainStoryInferred": True,
+                "mainGroupIds": [1],
+                "referencedQuestIds": [],
+                "relationships": [],
+                "zones": [10],
+                "cutsceneIds": [],
+                "characterIds": ["CHR1"],
+                "alternateGroupIds": [],
+                "policy": {},
+                "loaStructure": {},
+                "evidence": [evidence(1, "summary", 1, "村庄遭到袭击。")],
+            },
+            {
+                "questId": 100,
+                "classification": "non-main",
+                "isMainStoryInferred": False,
+                "mainGroupIds": [],
+                "referencedQuestIds": [1],
+                "relationships": [
+                    {
+                        "type": "precede",
+                        "className": "QuestConditionPrecede",
+                        "questIds": [1],
+                        "offset": 1,
+                        "confidence": "typed",
+                    }
+                ],
+                "zones": [10],
+                "cutsceneIds": ["C100"],
+                "characterIds": ["CHR1"],
+                "alternateGroupIds": [],
+                "policy": {},
+                "loaStructure": {},
+                "evidence": [
+                    evidence(100, "title", 1, "守望者的请求"),
+                    evidence(100, "summary", 1, "守望者讲述灾祸前夜的异象。"),
+                    evidence(100, "talk", 1, "那道红光从边境升起。"),
+                ],
+            },
+            {
+                "questId": 101,
+                "classification": "non-main",
+                "isMainStoryInferred": False,
+                "mainGroupIds": [],
+                "referencedQuestIds": [100],
+                "relationships": [
+                    {
+                        "type": "precede",
+                        "className": "QuestConditionPrecede",
+                        "questIds": [100],
+                        "offset": 2,
+                        "confidence": "typed",
+                    }
+                ],
+                "zones": [10],
+                "cutsceneIds": [],
+                "characterIds": [],
+                "alternateGroupIds": [],
+                "policy": {},
+                "loaStructure": {},
+                "evidence": [
+                    evidence(101, "title", 1, "灾后余音"),
+                    evidence(101, "summary", 1, "幸存者回忆灾祸后的清晨。"),
+                ],
+            },
+            {
+                "questId": 102,
+                "classification": "non-main",
+                "isMainStoryInferred": False,
+                "mainGroupIds": [],
+                "referencedQuestIds": [],
+                "relationships": [],
+                "zones": [],
+                "cutsceneIds": [],
+                "characterIds": [],
+                "alternateGroupIds": [],
+                "policy": {},
+                "loaStructure": {},
+                "evidence": [
+                    evidence(102, "title", 1, "[指引]打开菜单"),
+                    evidence(102, "stageObjective", 1, "点击菜单按钮。"),
+                ],
+            },
+        ],
+        "cutscenes": [
+            {
+                "cutsceneId": "C100",
+                "status": "confirmed",
+                "questIds": [100],
+                "characterIds": ["CHR1"],
+                "entries": [
+                    {
+                        "evidenceId": "C100:dialogue:0001",
+                        "sequence": 1,
+                        "textZh": "边境的风已经变了。",
+                        "characterId": "CHR1",
+                    }
+                ],
+            }
+        ],
+        "characters": [
+            {
+                "characterId": "CHR1",
+                "displayName": "艾伦",
+                "aliases": ["艾伦", "阿曼", "Armen", "아만"],
+                "evidenceIds": [],
+            }
+        ],
+    }
+
+
+def write_main_candidate_fixture(root):
+    document = {
+        "schemaVersion": 2,
+        "storyline": {
+            "storylineId": "1",
+            "groupIds": [1],
+            "slug": "1",
+            "displayTitle": "钥之石板与边境灾祸",
+        },
+        "titleZh": "钥之石板与边境灾祸",
+        "synopsisZh": "村庄遭到袭击。",
+        "synopsisProvenance": [
+            {"textZh": "村庄遭到袭击。", "evidenceIds": ["Q1:summary:0001"]}
+        ],
+        "questIds": [1],
+        "cutsceneIds": [],
+        "scenes": [
+            {
+                "sceneId": "scene-1-001",
+                "sequence": 1,
+                "headingZh": "外景 · 边境村庄 · 夜",
+                "questIds": [1],
+                "cutsceneIds": [],
+                "shots": [
+                    {
+                        "shotId": "shot-1-001",
+                        "sequence": 1,
+                        "characterAssessment": "identified",
+                        "characters": [
+                            {
+                                "characterId": "CHR1",
+                                "displayName": "艾伦",
+                                "status": "known",
+                                "confidence": 1.0,
+                                "evidenceIds": ["Q1:summary:0001"],
+                                "rationaleZh": "来源明确。",
+                            }
+                        ],
+                        "blocks": [
+                            {
+                                "blockId": "block-1-001",
+                                "type": "fact",
+                                "textZh": "村庄遭到袭击。",
+                                "provenance": {
+                                    "mode": "normalized",
+                                    "evidenceIds": ["Q1:summary:0001"],
+                                },
+                            }
+                        ],
+                        "provenance": {
+                            "questEvidenceIds": ["Q1:summary:0001"],
+                            "cutsceneEvidenceIds": [],
+                        },
+                    }
+                ],
+            }
+        ],
+        "dispositions": [],
+        "metrics": {
+            "questCount": 1,
+            "cutsceneCount": 0,
+            "sceneCount": 1,
+            "shotCount": 1,
+            "narrativeEvidenceCount": 1,
+            "disposedEvidenceCount": 1,
+        },
+    }
+    (root / "main" / "storylines").mkdir(parents=True)
+    (root / "main" / "storylines" / "1.json").write_text(
+        json.dumps(document, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    (root / "main" / "manifest.json").write_text(
+        json.dumps(
+            {
+                "schemaVersion": 2,
+                "storylines": [
+                    {
+                        "storylineId": "1",
+                        "storyPath": "main/storylines/1.json",
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    return document
+
+
 class CacheTests(unittest.TestCase):
     def test_digest_cache_reuses_unchanged_values_and_invalidates_changes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -365,6 +591,103 @@ class CacheTests(unittest.TestCase):
 
 
 class ExportTests(unittest.TestCase):
+    def test_side_export_writes_story_quest_match_and_aggregate_artifacts(self):
+        corpus = synthetic_side_corpus()
+        classifications = {
+            100: {"questId": 100, "category": "narrative-world"},
+            101: {"questId": 101, "category": "narrative-world"},
+            102: {"questId": 102, "category": "gameplay-guide"},
+        }
+        summaries = {
+            100: {"questId": 100, "shortSummaryZh": "灾祸前夜。"},
+            101: {"questId": 101, "shortSummaryZh": "灾后清晨。"},
+        }
+        story = {
+            "schemaVersion": 2,
+            "sideStory": {
+                "sideStoryId": "S100",
+                "rootQuestIds": [100],
+                "orderedQuestIds": [100, 101],
+                "branches": [],
+                "classVariants": [],
+                "orderingBasis": "typed-relationships",
+                "warnings": [],
+            },
+            "availability": {
+                "classKeys": [],
+                "repeatable": False,
+                "historicalEvent": False,
+                "warnings": [],
+            },
+            "titleZh": "守望者的请求",
+            "shortSummaryZh": "灾祸前夜。",
+            "fullSummaryZh": "守望者讲述边境灾祸。",
+            "fullSummaryProvenance": [],
+            "questIds": [100, 101],
+            "cutsceneIds": ["C100"],
+            "scenes": [],
+            "dispositions": [],
+            "metrics": {},
+        }
+        matches = {
+            "S100": [
+                {
+                    "sideStoryId": "S100",
+                    "level": "confirmed",
+                    "target": {
+                        "storylineId": "1",
+                        "sceneId": "scene-1-001",
+                        "shotId": "shot-1-001",
+                    },
+                    "placement": "during",
+                    "supplementType": "character-background",
+                    "explanationZh": "存在显式任务关系。",
+                    "evidenceSignals": [{"kind": "typed-quest-relation"}],
+                    "availabilityWarnings": [],
+                    "defaultRecommendation": True,
+                }
+            ]
+        }
+        audit = {
+            "coverage": {
+                "classifiedNonMainQuests": "3 / 3",
+                "summarizedNarrativeQuests": "2 / 2",
+                "assignedNarrativeQuests": "2 / 2",
+                "sideStories": 1,
+            },
+            "candidateContentPassed": True,
+        }
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = export_side_candidate(
+                root,
+                corpus=corpus,
+                classifications=classifications,
+                summaries=summaries,
+                documents={"S100": story},
+                matches=matches,
+                audit=audit,
+            )
+
+            expected = (
+                "side/manifest.json",
+                "side/stories/S100.json",
+                "side/quests/Q100.json",
+                "side/quests/Q102.json",
+                "side/downloads/S100.json",
+                "side/downloads/S100.md",
+                "matches/by-main/1.json",
+                "matches/by-side/S100.json",
+                "downloads/all-side-summaries.json",
+                "downloads/all-side-summaries.md",
+                "downloads/all-side-screenplays.json",
+            )
+            for relative in expected:
+                self.assertTrue((root / relative).is_file(), relative)
+            self.assertEqual(1, manifest["totals"]["sideStories"])
+            self.assertEqual(3, manifest["totals"]["classifiedNonMainQuests"])
+
     def test_main_export_writes_isolated_v2_paths_and_shot_markdown(self):
         documents, corpus = (
             __import__(
@@ -1229,6 +1552,103 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue(
                 (root / "public" / "main" / "manifest.json").is_file()
             )
+
+    def test_run_side_generates_complete_audited_artifacts_without_mutating_main(self):
+        corpus = synthetic_side_corpus()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            main_root = root / "main-candidate"
+            write_main_candidate_fixture(main_root)
+            main_before = candidate_tree_digest(main_root)
+            pipeline = StoryPipeline(
+                corpus=corpus,
+                metadata_generator=RecordingGenerator(),
+                cache=DigestCache(root / "cache"),
+                work_root=root / "work",
+                public_root=root / "full-candidate",
+            )
+
+            result = pipeline.run_side(main_root=main_root)
+
+            self.assertEqual(
+                "3 / 3",
+                result["audit"]["coverage"]["classifiedNonMainQuests"],
+            )
+            self.assertEqual(
+                "2 / 2",
+                result["audit"]["coverage"]["summarizedNarrativeQuests"],
+            )
+            self.assertEqual(1, len(result["documents"]))
+            self.assertTrue(result["audit"]["candidateContentPassed"])
+            self.assertEqual(main_before, candidate_tree_digest(main_root))
+            self.assertTrue(
+                (
+                    root
+                    / "full-candidate"
+                    / "side"
+                    / "stories"
+                    / "S100.json"
+                ).is_file()
+            )
+
+            validation = pipeline.validate_side(main_root=main_root)
+            self.assertTrue(validation["candidateContentPassed"])
+
+    def test_side_cache_namespaces_support_targeted_invalidation(self):
+        corpus = synthetic_side_corpus()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            main_root = root / "main-candidate"
+            write_main_candidate_fixture(main_root)
+            pipeline = StoryPipeline(
+                corpus=corpus,
+                metadata_generator=RecordingGenerator(),
+                cache=DigestCache(root / "cache"),
+                work_root=root / "work",
+                public_root=root / "full-candidate",
+            )
+            pipeline.run_side(main_root=main_root)
+
+            self.assertTrue(pipeline.invalidate_side_quest_cache(100))
+            self.assertTrue(pipeline.invalidate_side_story_cache("S100"))
+            self.assertTrue(pipeline.invalidate_side_match_cache("S100"))
+
+    def test_side_pipeline_keeps_all_default_matches_and_bounds_thematic_references(self):
+        matches = [
+            {
+                "level": "confirmed",
+                "defaultRecommendation": True,
+                "target": {"storylineId": "1", "shotId": "confirmed"},
+            },
+            {
+                "level": "high",
+                "defaultRecommendation": True,
+                "target": {"storylineId": "1", "shotId": "high"},
+            },
+            *[
+                {
+                    "level": "thematic",
+                    "defaultRecommendation": False,
+                    "target": {
+                        "storylineId": "1",
+                        "shotId": f"thematic-{index}",
+                    },
+                }
+                for index in range(12)
+            ],
+        ]
+
+        selected = StoryPipeline._select_side_matches(matches)
+
+        self.assertEqual(
+            ["confirmed", "high"],
+            [item["level"] for item in selected[:2]],
+        )
+        self.assertEqual(
+            5,
+            sum(item["level"] == "thematic" for item in selected),
+        )
+        self.assertEqual(7, len(selected))
 
     def test_deterministic_main_assembly_excludes_blank_cutscene_entries(self):
         corpus = {

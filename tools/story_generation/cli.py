@@ -65,6 +65,8 @@ def _parser() -> argparse.ArgumentParser:
             "auto",
             "generate-main",
             "validate-main",
+            "generate-side",
+            "validate-side",
         ),
     )
     parser.add_argument("--input", type=Path, default=DEFAULT_CANONICAL)
@@ -78,6 +80,11 @@ def _parser() -> argparse.ArgumentParser:
         "--output",
         type=Path,
         default=Path("apps/story-explorer/public/story-data"),
+    )
+    parser.add_argument(
+        "--main-root",
+        type=Path,
+        default=Path(".story-work/main-candidate"),
     )
     parser.add_argument("--work-dir", type=Path, default=Path(".story-work"))
     parser.add_argument("--cache-dir", type=Path, default=Path(".story-cache"))
@@ -93,20 +100,23 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     main_mode = args.mode in {"generate-main", "validate-main"}
+    side_mode = args.mode in {"generate-side", "validate-side"}
     if main_mode:
         corpus = build_main_corpus(load_enriched_source(args.source))
+    elif side_mode:
+        corpus = load_enriched_source(args.source)
     else:
         corpus = build_corpus(
             load_canonical(args.input),
             load_compact_aid(args.compact_aid),
         )
     sensitive_values = []
-    if args.mode in {"validate", "validate-main"}:
+    if args.mode in {"validate", "validate-main", "validate-side"}:
         def unavailable_generator(storyline, quests):
             raise RuntimeError("validate mode performs no model calls")
 
         generator = unavailable_generator
-    elif not main_mode:
+    elif not main_mode and not side_mode:
         config = resolve_client_config(
             auth_file=args.auth_file,
             codex_home=args.codex_home,
@@ -123,7 +133,9 @@ def main(argv: list[str] | None = None) -> int:
             )
     else:
         def generator(storyline, quests):
-            raise RuntimeError("main-v2 uses its deterministic assembly path")
+            raise RuntimeError(
+                "cinematic v2 uses its deterministic assembly path"
+            )
 
     pipeline = StoryPipeline(
         corpus=corpus,
@@ -134,13 +146,38 @@ def main(argv: list[str] | None = None) -> int:
         sensitive_values=sensitive_values,
     )
     for invalidation in args.invalidate:
-        if invalidation.startswith("main:"):
+        if invalidation.startswith("side-quest:"):
+            if not side_mode:
+                raise RuntimeError(
+                    "side quest invalidation requires a side mode"
+                )
+            pipeline.invalidate_side_quest_cache(
+                int(invalidation.split(":", 1)[1])
+            )
+        elif invalidation.startswith("side-story:"):
+            if not side_mode:
+                raise RuntimeError(
+                    "side story invalidation requires a side mode"
+                )
+            pipeline.invalidate_side_story_cache(
+                invalidation.split(":", 1)[1]
+            )
+        elif invalidation.startswith("side-match:"):
+            if not side_mode:
+                raise RuntimeError(
+                    "side match invalidation requires a side mode"
+                )
+            pipeline.invalidate_side_match_cache(
+                invalidation.split(":", 1)[1],
+                main_root=args.main_root,
+            )
+        elif invalidation.startswith("main:"):
             pipeline.invalidate_main_storyline_cache(
                 invalidation.split(":", 1)[1]
             )
-        elif main_mode:
+        elif main_mode or side_mode:
             raise RuntimeError(
-                "main cache invalidation must use main:<storylineId>"
+                "cinematic cache invalidation requires a typed prefix"
             )
         else:
             pipeline.invalidate_storyline_cache(invalidation)
@@ -159,6 +196,24 @@ def main(argv: list[str] | None = None) -> int:
         result = pipeline.validate_main(storyline_id=args.storyline)
         print(
             "validated main screenplay candidate; "
+            f"candidate={str(result['candidateContentPassed']).lower()}"
+        )
+        return 0 if result["candidateContentPassed"] else 1
+    if args.mode == "generate-side":
+        result = pipeline.run_side(
+            main_root=args.main_root,
+            no_cache=args.no_cache,
+        )
+        print(
+            f"generated {len(result['documents'])} side stories; "
+            f"candidate="
+            f"{str(result['audit']['candidateContentPassed']).lower()}"
+        )
+        return 0 if result["audit"]["candidateContentPassed"] else 1
+    if args.mode == "validate-side":
+        result = pipeline.validate_side(main_root=args.main_root)
+        print(
+            "validated side screenplay candidate; "
             f"candidate={str(result['candidateContentPassed']).lower()}"
         )
         return 0 if result["candidateContentPassed"] else 1

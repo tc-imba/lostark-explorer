@@ -9,6 +9,7 @@ import re
 import shutil
 import tempfile
 from contextlib import contextmanager
+from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
@@ -142,6 +143,288 @@ def render_main_story_markdown(document: dict[str, Any]) -> str:
                     ]
                 )
     return "\n".join(lines).rstrip() + "\n"
+
+
+def render_side_story_markdown(document: dict[str, Any]) -> str:
+    """Render every narrative side story in movie-screenplay form."""
+    availability = document.get("availability") or {}
+    lines = [
+        f"# {document['titleZh']}",
+        "",
+        f"- 支线故事：`{document['sideStory']['sideStoryId']}`",
+        f"- 涉及任务：{len(document.get('questIds') or [])}",
+        "",
+        "## 剧情摘要",
+        "",
+        document.get("shortSummaryZh") or "",
+        "",
+        document.get("fullSummaryZh") or "",
+        "",
+    ]
+    restrictions = []
+    if availability.get("classKeys"):
+        restrictions.append(
+            "职业限制：" + "、".join(availability["classKeys"])
+        )
+    if availability.get("repeatable"):
+        restrictions.append("可重复任务")
+    if availability.get("historicalEvent"):
+        restrictions.append("历史活动内容")
+    restrictions.extend(availability.get("warnings") or [])
+    if restrictions:
+        lines.extend(
+            [
+                "## 可用性",
+                "",
+                *[f"- {item}" for item in restrictions],
+                "",
+            ]
+        )
+    lines.extend(["## 电影剧本", ""])
+    for scene in document.get("scenes") or []:
+        lines.extend(
+            [
+                f"### 场景 {scene['sequence']} · {scene['headingZh']}",
+                "",
+            ]
+        )
+        for shot in scene.get("shots") or []:
+            lines.extend(
+                [
+                    f"#### 镜头 {shot['sequence']} · {shot['shotId']}",
+                    "",
+                ]
+            )
+            characters = shot.get("characters") or []
+            if characters:
+                analysis = "、".join(
+                    (
+                        f"{character['displayName']}"
+                        f"（{character['status']}，"
+                        f"{float(character['confidence']):.2f}）"
+                    )
+                    for character in characters
+                )
+            else:
+                analysis = "无可见角色"
+            lines.extend([f"**出场角色分析：** {analysis}", ""])
+            for block in shot.get("blocks") or []:
+                evidence_ids = (
+                    (block.get("provenance") or {}).get("evidenceIds") or []
+                )
+                citations = " ".join(f"[{item}]" for item in evidence_ids)
+                lines.extend(
+                    [
+                        f"**{block['type']}：** {block['textZh']}",
+                        "",
+                        citations,
+                        "",
+                    ]
+                )
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def _jsonable(value: Any) -> Any:
+    if is_dataclass(value):
+        return _jsonable(asdict(value))
+    if isinstance(value, dict):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(item) for item in value]
+    return value
+
+
+def _side_quest_title(quest: dict[str, Any]) -> str:
+    for item in quest.get("evidence") or []:
+        if item.get("kind") == "title":
+            return str(
+                item.get("normalizedChinese")
+                or item.get("rawChinese")
+                or f"任务 {quest['questId']}"
+            )
+    return f"任务 {quest['questId']}"
+
+
+def export_side_candidate(
+    root: str | Path,
+    *,
+    corpus: dict[str, Any],
+    classifications: dict[int, Any],
+    summaries: dict[int, dict[str, Any]],
+    documents: dict[str, dict[str, Any]],
+    matches: dict[str, list[Any]],
+    audit: dict[str, Any],
+    main_document_digests: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Write side stories, quest references, matches, and aggregate bundles."""
+    output = Path(root)
+    output.mkdir(parents=True, exist_ok=True)
+    normalized_classifications = {
+        int(quest_id): _jsonable(value)
+        for quest_id, value in classifications.items()
+    }
+    normalized_matches = {
+        str(side_story_id): [_jsonable(item) for item in values]
+        for side_story_id, values in matches.items()
+    }
+    quest_to_stories: dict[int, list[str]] = {}
+    manifest_stories = []
+    ordered_documents = [
+        documents[side_story_id]
+        for side_story_id in sorted(
+            documents,
+            key=lambda value: (
+                int(re.search(r"\d+", value).group())
+                if re.search(r"\d+", value)
+                else 10**18,
+                value,
+            ),
+        )
+    ]
+    for document in ordered_documents:
+        side_story_id = str(document["sideStory"]["sideStoryId"])
+        for quest_id in document.get("questIds") or []:
+            quest_to_stories.setdefault(int(quest_id), []).append(
+                side_story_id
+            )
+        story_path = f"side/stories/{side_story_id}.json"
+        json_path = f"side/downloads/{side_story_id}.json"
+        markdown_path = f"side/downloads/{side_story_id}.md"
+        _write_json(output / story_path, document)
+        _write_json(output / json_path, document)
+        _write_text(
+            output / markdown_path,
+            render_side_story_markdown(document),
+        )
+        manifest_stories.append(
+            {
+                "sideStoryId": side_story_id,
+                "titleZh": document["titleZh"],
+                "shortSummaryZh": document["shortSummaryZh"],
+                "questCount": len(document.get("questIds") or []),
+                "questIds": list(document.get("questIds") or []),
+                "cutsceneCount": len(document.get("cutsceneIds") or []),
+                "availability": document.get("availability") or {},
+                "storyPath": story_path,
+                "jsonPath": json_path,
+                "markdownPath": markdown_path,
+            }
+        )
+
+    non_main_quests = sorted(
+        (
+            quest
+            for quest in corpus.get("quests") or []
+            if quest.get("classification") == "non-main"
+        ),
+        key=lambda item: int(item["questId"]),
+    )
+    for quest in non_main_quests:
+        quest_id = int(quest["questId"])
+        public_source = {
+            "questId": quest_id,
+            "title": _side_quest_title(quest),
+            "relationships": list(quest.get("relationships") or []),
+            "zones": list(quest.get("zones") or []),
+            "cutsceneIds": list(quest.get("cutsceneIds") or []),
+            "characterIds": list(quest.get("characterIds") or []),
+            "evidence": list(quest.get("evidence") or []),
+        }
+        _write_json(
+            output / "side" / "quests" / f"Q{quest_id}.json",
+            {
+                "schemaVersion": 2,
+                "questId": quest_id,
+                "classification": normalized_classifications[quest_id],
+                "summary": summaries.get(quest_id),
+                "sideStoryIds": sorted(quest_to_stories.get(quest_id, [])),
+                "source": public_source,
+            },
+        )
+
+    by_main: dict[str, list[dict[str, Any]]] = {}
+    for side_story_id, values in normalized_matches.items():
+        _write_json(
+            output / "matches" / "by-side" / f"{side_story_id}.json",
+            {
+                "schemaVersion": 2,
+                "sideStoryId": side_story_id,
+                "matches": values,
+            },
+        )
+        for match in values:
+            target = match.get("target") or {}
+            storyline_id = str(
+                target.get("storylineId")
+                or target.get("storyline_id")
+                or ""
+            )
+            if storyline_id:
+                by_main.setdefault(storyline_id, []).append(match)
+    for storyline_id, values in by_main.items():
+        _write_json(
+            output / "matches" / "by-main" / f"{storyline_id}.json",
+            {
+                "schemaVersion": 2,
+                "storylineId": storyline_id,
+                "matches": values,
+            },
+        )
+
+    ordered_summaries = [
+        summaries[quest_id] for quest_id in sorted(summaries)
+    ]
+    summaries_markdown = "\n\n".join(
+        (
+            f"## Q{summary['questId']}\n\n"
+            f"{summary.get('shortSummaryZh') or ''}"
+        )
+        for summary in ordered_summaries
+    )
+    if summaries_markdown:
+        summaries_markdown += "\n"
+    _write_json(
+        output / "downloads" / "all-side-summaries.json",
+        {"schemaVersion": 2, "summaries": ordered_summaries},
+    )
+    _write_text(
+        output / "downloads" / "all-side-summaries.md",
+        summaries_markdown,
+    )
+    _write_json(
+        output / "downloads" / "all-side-screenplays.json",
+        {
+            "schemaVersion": 2,
+            "stories": ordered_documents,
+            "audit": audit,
+        },
+    )
+    _write_json(output / "side" / "audit-report.json", audit)
+    manifest = {
+        "schemaVersion": 2,
+        "sourceDigest": corpus.get("sourceDigest"),
+        "generator": "deterministic-side-v1",
+        "totals": {
+            "classifiedNonMainQuests": len(normalized_classifications),
+            "narrativeQuestSummaries": len(summaries),
+            "sideStories": len(ordered_documents),
+            "matches": sum(len(values) for values in normalized_matches.values()),
+        },
+        "artifacts": {
+            "auditReportPath": "side/audit-report.json",
+            "allSummariesJsonPath": "downloads/all-side-summaries.json",
+            "allSummariesMarkdownPath": "downloads/all-side-summaries.md",
+            "allScreenplaysJsonPath": "downloads/all-side-screenplays.json",
+            "matchesByMainRoot": "matches/by-main",
+            "matchesBySideRoot": "matches/by-side",
+        },
+        "mainDocumentDigests": dict(
+            sorted((main_document_digests or {}).items())
+        ),
+        "stories": manifest_stories,
+    }
+    _write_json(output / "side" / "manifest.json", manifest)
+    return manifest
 
 
 def _public_quest(quest: dict[str, Any]) -> dict[str, Any]:
