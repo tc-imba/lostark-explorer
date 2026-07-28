@@ -1,0 +1,696 @@
+name: story-explorer-pages
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: story-explorer-pages-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gates:
+    name: Validate full candidate and production build
+    runs-on: ubuntu-latest
+    env:
+      CI: "true"
+      PYTHONDONTWRITEBYTECODE: "1"
+      GATE_DIR: ${{ runner.temp }}/story-explorer-gates
+      CANDIDATE_DIR: ${{ runner.temp }}/story-explorer-candidate
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+          cache-dependency-path: apps/story-explorer/package-lock.json
+
+      - name: Install pinned frontend dependencies
+        run: npm --prefix apps/story-explorer ci
+
+      - name: Assert credential-free CI
+        shell: bash
+        run: |
+          for name in API_URL KEY OPENAI_API_KEY; do
+            if [[ -n "${!name:-}" ]]; then
+              echo "$name must not be present in the Pages workflow."
+              exit 1
+            fi
+          done
+          mkdir -p "$GATE_DIR"
+
+      - name: Run parser and generator unit tests
+        shell: bash
+        run: |
+          python -m unittest discover -s scripts/story_data -p "test_*.py" -v
+          python -m unittest discover -s tools/story_generation/tests -t . -v
+          touch "$GATE_DIR/unitTests"
+
+      - name: Stage isolated non-publishable candidate
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import shutil
+          from pathlib import Path
+
+          from tools.story_generation.cache import canonical_json_bytes
+
+          source_root = Path("apps/story-explorer/public/story-data")
+          candidate_root = Path(os.environ["CANDIDATE_DIR"])
+          if not source_root.is_dir():
+              raise SystemExit("committed story-data source is missing")
+          if candidate_root.exists():
+              shutil.rmtree(candidate_root)
+          shutil.copytree(source_root, candidate_root)
+
+          manifest_path = candidate_root / "manifest.json"
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          artifacts = manifest.get("artifacts") or {}
+          if artifacts.get("releaseAttestationPath") != "release-attestation.json":
+              raise SystemExit("manifest release attestation path is invalid")
+          attestation_path = candidate_root / artifacts["releaseAttestationPath"]
+          attestation_path.unlink(missing_ok=True)
+          artifacts["productionBuildDigest"] = ""
+          manifest["artifacts"] = artifacts
+          manifest_path.write_bytes(canonical_json_bytes(manifest))
+          if attestation_path.exists():
+              raise SystemExit("candidate release attestation was not removed")
+          PY
+
+      - name: Validate the complete schema-v2 corpus
+        shell: bash
+        run: |
+          node apps/story-explorer/tests/e2e/assert-real-artifacts.mjs \
+            --story-data "$CANDIDATE_DIR" \
+            --require-candidate
+          python - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          from tools.story_generation.export import (
+              candidate_tree_digest,
+              file_digest,
+              scan_for_secrets,
+          )
+
+          root = Path(os.environ["CANDIDATE_DIR"])
+          manifest = json.loads(
+              (root / "manifest.json").read_text(encoding="utf-8")
+          )
+          audit_path = root / manifest["artifacts"]["auditReportPath"]
+          audit = json.loads(audit_path.read_text(encoding="utf-8"))
+
+          if manifest.get("schemaVersion") != 2 or audit.get("schemaVersion") != 2:
+              raise SystemExit("schemaVersion must be 2")
+          expected_counts = {
+              "quests": 4006,
+              "mainQuests": 631,
+              "mainStorylines": 22,
+              "nonMainQuests": 3375,
+          }
+          for key, expected in expected_counts.items():
+              if (manifest.get("counts") or {}).get(key) != expected:
+                  raise SystemExit(f"manifest count {key} != {expected}")
+          expected_coverage = {
+              "quests": "4006 / 4006",
+              "mainQuests": "631 / 631",
+              "mainStorylines": "22 / 22",
+              "classifiedNonMainQuests": "3375 / 3375",
+              "narrativeSideSummaries": "all / all",
+              "sideScreenplays": "all / all",
+          }
+          for key, expected in expected_coverage.items():
+              if (audit.get("coverage") or {}).get(key) != expected:
+                  raise SystemExit(f"audit coverage {key} != {expected}")
+          if not manifest["artifacts"].get("allSideScreenplaysJsonPath"):
+              raise SystemExit("allSideScreenplaysJsonPath is required")
+
+          default_matches = 0
+          for shard_path in sorted((root / "matches" / "by-main").glob("*.json")):
+              shard = json.loads(shard_path.read_text(encoding="utf-8"))
+              for match in shard.get("matches") or []:
+                  if match.get("defaultRecommendation") is not True:
+                      continue
+                  default_matches += 1
+                  if (
+                      match.get("level") not in {"confirmed", "high"}
+                      or not match.get("evidenceSignals")
+                      or not str(match.get("placement") or "").strip()
+                      or not str(match.get("explanationZh") or "").strip()
+                  ):
+                      raise SystemExit(
+                          "defaultRecommendation lacks evidenceSignals or placement"
+                      )
+          if default_matches <= 0:
+              raise SystemExit("real corpus has no default supplement matches")
+
+          artifacts = manifest["artifacts"]
+          digest_pattern = re.compile(r"^[0-9a-f]{64}$")
+          candidate_digest = candidate_tree_digest(root)
+          audit_digest = file_digest(audit_path)
+          if artifacts.get("candidateArtifactDigest") != candidate_digest:
+              raise SystemExit("candidate artifact digest mismatch")
+          if artifacts.get("auditReportDigest") != audit_digest:
+              raise SystemExit("audit report digest mismatch")
+          if artifacts.get("productionBuildDigest") != "":
+              raise SystemExit("candidate must not claim a production digest")
+          for label, value in (
+              ("candidate", candidate_digest),
+              ("audit", audit_digest),
+          ):
+              if not digest_pattern.fullmatch(value):
+                  raise SystemExit(f"{label} digest is invalid")
+
+          scan_for_secrets([root])
+          gate_dir = Path(os.environ["GATE_DIR"])
+          (gate_dir / "candidate-digest").write_text(
+              candidate_digest, encoding="ascii"
+          )
+          (gate_dir / "audit-digest").write_text(
+              audit_digest, encoding="ascii"
+          )
+          (gate_dir / "candidateContentGate").touch()
+          PY
+
+      - name: Run frontend unit, component, and type checks
+        shell: bash
+        run: |
+          npm --prefix apps/story-explorer test -- --run
+          npm --prefix apps/story-explorer run typecheck
+          touch "$GATE_DIR/componentTests"
+
+      - name: Configure repository Pages base
+        shell: bash
+        run: |
+          if [[ "${{ github.event.repository.name }}" == "${{ github.repository_owner }}.github.io" ]]; then
+            echo "STORY_EXPLORER_BASE=/" >> "$GITHUB_ENV"
+          else
+            echo "STORY_EXPLORER_BASE=/${{ github.event.repository.name }}/" >> "$GITHUB_ENV"
+          fi
+
+      - name: Mount isolated candidate for frontend checks
+        shell: bash
+        run: |
+          rm -rf "$RUNNER_TEMP/committed-story-data"
+          mv \
+            apps/story-explorer/public/story-data \
+            "$RUNNER_TEMP/committed-story-data"
+          mkdir -p apps/story-explorer/public/story-data
+          cp -a "$CANDIDATE_DIR"/. apps/story-explorer/public/story-data/
+          diff -qr \
+            "$CANDIDATE_DIR" \
+            apps/story-explorer/public/story-data
+
+      - name: Build the production site once
+        shell: bash
+        run: |
+          rm -rf apps/story-explorer/dist
+          npm --prefix apps/story-explorer run build
+          test -f apps/story-explorer/dist/index.html
+          test -f apps/story-explorer/dist/story-data/manifest.json
+          test ! -f apps/story-explorer/dist/story-data/release-attestation.json
+          (
+            cd apps/story-explorer
+            node tests/e2e/assert-real-artifacts.mjs --require-candidate
+          )
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from tools.story_generation.export import (
+              candidate_tree_digest,
+              production_tree_digest,
+          )
+
+          gate_dir = Path(os.environ["GATE_DIR"])
+          candidate_digest = candidate_tree_digest(
+              "apps/story-explorer/dist/story-data"
+          )
+          expected = (gate_dir / "candidate-digest").read_text(
+              encoding="ascii"
+          )
+          if candidate_digest != expected:
+              raise SystemExit("build does not contain the validated candidate")
+          production_digest = production_tree_digest(
+              "apps/story-explorer/dist"
+          )
+          (gate_dir / "pre-attestation-production-digest").write_text(
+              production_digest, encoding="ascii"
+          )
+          (gate_dir / "productionBuild").touch()
+          PY
+
+      - name: Install Chromium
+        run: npm --prefix apps/story-explorer exec -- playwright install --with-deps chromium
+
+      - name: Run project-base candidate E2E against the production dist
+        shell: bash
+        run: |
+          project_url="http://127.0.0.1:4173${STORY_EXPLORER_BASE}"
+          config="apps/story-explorer/playwright.ci.config.mjs"
+          candidate_test="apps/story-explorer/tests/e2e/ci-candidate.spec.ts"
+          trap 'rm -f "$config" "$candidate_test"' EXIT
+          cat > "$config" <<'JS'
+          import { defineConfig, devices } from "@playwright/test";
+
+          const baseURL = process.env.PLAYWRIGHT_TEST_BASE_URL;
+          if (!baseURL) {
+            throw new Error("PLAYWRIGHT_TEST_BASE_URL is required");
+          }
+
+          export default defineConfig({
+            testDir: "./tests/e2e",
+            testMatch: [
+              "**/real-artifacts.spec.ts",
+              "**/ci-candidate.spec.ts",
+            ],
+            fullyParallel: false,
+            forbidOnly: true,
+            retries: 0,
+            reporter: "list",
+            use: {
+              baseURL,
+              trace: "retain-on-failure",
+            },
+            webServer: {
+              command: "npm run preview:e2e",
+              url: baseURL,
+              reuseExistingServer: false,
+              timeout: 60_000,
+            },
+            projects: [
+              {
+                name: "chromium",
+                use: {
+                  ...devices["Desktop Chrome"],
+                },
+              },
+            ],
+          });
+          JS
+          cat > "$candidate_test" <<'TS'
+          import { expect, test } from "@playwright/test";
+
+          test("CI browser candidate remains non-publishable", async ({
+            page,
+            request,
+          }) => {
+            const attestation = await request.get(
+              "story-data/release-attestation.json",
+            );
+            expect(attestation.status()).toBe(404);
+
+            await page.goto("./#/audit");
+            await expect(page.getByText("4006 / 4006")).toBeVisible();
+            await expect(page.getByText("3375 / 3375")).toBeVisible();
+            await expect(
+              page.getByText("内容候选已通过，尚未发布认证"),
+            ).toBeVisible();
+            await expect(
+              page.getByText("已通过最终发布认证"),
+            ).toHaveCount(0);
+          });
+          TS
+          (
+            cd apps/story-explorer
+            node tests/e2e/assert-real-artifacts.mjs --require-candidate
+            test ! -f dist/story-data/release-attestation.json
+            PLAYWRIGHT_TEST_BASE_URL="$project_url" \
+              npm exec -- playwright test \
+                --config playwright.ci.config.mjs
+            test ! -f dist/story-data/release-attestation.json
+          )
+          rm -f "$config" "$candidate_test"
+          trap - EXIT
+
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from tools.story_generation.export import production_tree_digest
+
+          gate_dir = Path(os.environ["GATE_DIR"])
+          expected = (
+              gate_dir / "pre-attestation-production-digest"
+          ).read_text(encoding="ascii")
+          actual = production_tree_digest("apps/story-explorer/dist")
+          if actual != expected:
+              raise SystemExit("E2E mutated the production dist tree")
+          (gate_dir / "endToEndTests").touch()
+          PY
+
+      - name: Restore committed story-data after candidate checks
+        if: always()
+        shell: bash
+        run: |
+          if [[ -d "$RUNNER_TEMP/committed-story-data" ]]; then
+            rm -rf apps/story-explorer/public/story-data
+            mv \
+              "$RUNNER_TEMP/committed-story-data" \
+              apps/story-explorer/public/story-data
+          fi
+
+      - name: Scan real candidate and production dist
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from tools.story_generation.export import scan_for_secrets
+
+          roots = [
+              Path(os.environ["CANDIDATE_DIR"]),
+              Path("apps/story-explorer/dist"),
+          ]
+          scan_for_secrets(roots)
+          forbidden = (
+              "auth.json",
+              ".story-cache",
+              ".story-work",
+              "raw-response",
+              "raw-responses",
+              "run-report",
+              "run-reports",
+          )
+          private_paths = [
+              str(path)
+              for root in roots
+              for path in root.rglob("*")
+              if path.is_file()
+              and any(
+                  value in path.as_posix().lower()
+                  for value in forbidden
+              )
+          ]
+          if private_paths:
+              raise SystemExit(
+                  "private files found in deployable trees:\n"
+                  + "\n".join(private_paths)
+              )
+          (Path(os.environ["GATE_DIR"]) / "secretScan").touch()
+          PY
+
+      - name: Record measured gate evidence
+        shell: bash
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from tools.story_generation.cache import canonical_json_bytes
+          from tools.story_generation.export import (
+              candidate_tree_digest,
+              file_digest,
+              production_tree_digest,
+          )
+
+          gate_dir = Path(os.environ["GATE_DIR"])
+          required_checks = {
+              "candidateContentGate": gate_dir / "candidateContentGate",
+              "unitTests": gate_dir / "unitTests",
+              "componentTests": gate_dir / "componentTests",
+              "endToEndTests": gate_dir / "endToEndTests",
+              "productionBuild": gate_dir / "productionBuild",
+              "secretScan": gate_dir / "secretScan",
+          }
+          checks = {
+              name: marker.is_file()
+              for name, marker in required_checks.items()
+          }
+          if not all(checks.values()):
+              missing = sorted(
+                  name for name, passed in checks.items() if not passed
+              )
+              raise SystemExit(
+                  "gate evidence is incomplete: " + ", ".join(missing)
+              )
+
+          candidate_root = Path(os.environ["CANDIDATE_DIR"])
+          dist_root = Path("apps/story-explorer/dist")
+          candidate_digest = candidate_tree_digest(candidate_root)
+          built_candidate_digest = candidate_tree_digest(
+              dist_root / "story-data"
+          )
+          expected_candidate = (gate_dir / "candidate-digest").read_text(
+              encoding="ascii"
+          )
+          if (
+              candidate_digest != expected_candidate
+              or built_candidate_digest != candidate_digest
+          ):
+              raise SystemExit("validated candidate digest changed")
+          if (dist_root / "story-data" / "release-attestation.json").exists():
+              raise SystemExit(
+                  "measured candidate build contains a release attestation"
+              )
+
+          audit_digest = file_digest(candidate_root / "audit-report.json")
+          expected_audit = (gate_dir / "audit-digest").read_text(
+              encoding="ascii"
+          )
+          if audit_digest != expected_audit:
+              raise SystemExit("audit report changed after validation")
+
+          production_digest = production_tree_digest(dist_root)
+          expected_production = (
+              gate_dir / "pre-attestation-production-digest"
+          ).read_text(encoding="ascii")
+          if production_digest != expected_production:
+              raise SystemExit("production dist changed after verification")
+
+          evidence = {
+              "schemaVersion": 2,
+              "checks": checks,
+              "candidateArtifactDigest": candidate_digest,
+              "auditReportDigest": audit_digest,
+              "preAttestationProductionDigest": production_digest,
+          }
+          (gate_dir / "gate-evidence.json").write_bytes(
+              canonical_json_bytes(evidence)
+          )
+          PY
+
+      - name: Upload measured production dist
+        uses: actions/upload-artifact@v6
+        with:
+          name: story-explorer-production-${{ github.sha }}
+          path: apps/story-explorer/dist
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload gate evidence
+        uses: actions/upload-artifact@v6
+        with:
+          name: story-explorer-gates-${{ github.sha }}
+          path: ${{ runner.temp }}/story-explorer-gates/gate-evidence.json
+          if-no-files-found: error
+          retention-days: 1
+
+  attest:
+    name: Recompute, attest, and package Pages
+    needs: gates
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - name: Checkout validation code
+        uses: actions/checkout@v5
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Download measured production dist
+        uses: actions/download-artifact@v6
+        with:
+          name: story-explorer-production-${{ github.sha }}
+          path: dist
+
+      - name: Download gate evidence
+        uses: actions/download-artifact@v6
+        with:
+          name: story-explorer-gates-${{ github.sha }}
+          path: gate-evidence
+
+      - name: Recompute digests and create final release attestation
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import re
+          import shutil
+          from datetime import datetime, timezone
+          from pathlib import Path
+
+          from tools.story_generation.cache import canonical_json_bytes
+          from tools.story_generation.export import (
+              atomic_promote,
+              candidate_tree_digest,
+              file_digest,
+              production_tree_digest,
+              scan_for_secrets,
+          )
+
+          root = Path("dist")
+          story_root = root / "story-data"
+          evidence = json.loads(
+              Path("gate-evidence/gate-evidence.json").read_text(
+                  encoding="utf-8"
+              )
+          )
+          required_checks = {
+              "candidateContentGate",
+              "unitTests",
+              "componentTests",
+              "endToEndTests",
+              "productionBuild",
+              "secretScan",
+          }
+          checks = evidence.get("checks")
+          digest_pattern = re.compile(r"^[0-9a-f]{64}$")
+          if (
+              evidence.get("schemaVersion") != 2
+              or not isinstance(checks, dict)
+              or set(checks) != required_checks
+              or not all(value is True for value in checks.values())
+          ):
+              raise SystemExit("measured gate checks are incomplete")
+          for key in (
+              "candidateArtifactDigest",
+              "auditReportDigest",
+              "preAttestationProductionDigest",
+          ):
+              if not digest_pattern.fullmatch(str(evidence.get(key))):
+                  raise SystemExit(f"measured gate digest is invalid: {key}")
+
+          manifest_path = story_root / "manifest.json"
+          audit_path = story_root / "audit-report.json"
+          attestation_path = story_root / "release-attestation.json"
+          manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+          audit = json.loads(audit_path.read_text(encoding="utf-8"))
+          if manifest.get("schemaVersion") != 2 or audit.get("schemaVersion") != 2:
+              raise SystemExit("transferred corpus schemaVersion is not 2")
+          if audit.get("candidateContentPassed") is not True:
+              raise SystemExit("transferred candidate content gate did not pass")
+          if audit.get("publishable") is not False:
+              raise SystemExit("transferred candidate audit must be non-publishable")
+          if attestation_path.exists():
+              raise SystemExit(
+                  "candidate artifact unexpectedly contains an attestation"
+              )
+
+          candidate_digest = candidate_tree_digest(story_root)
+          audit_digest = file_digest(audit_path)
+          production_digest = production_tree_digest(root)
+          if candidate_digest != evidence["candidateArtifactDigest"]:
+              raise SystemExit("candidate digest changed during transfer")
+          if audit_digest != evidence["auditReportDigest"]:
+              raise SystemExit("audit digest changed during transfer")
+          if production_digest != evidence["preAttestationProductionDigest"]:
+              raise SystemExit("production digest changed during transfer")
+
+          artifacts = manifest.get("artifacts") or {}
+          if artifacts.get("candidateArtifactDigest") != candidate_digest:
+              raise SystemExit("manifest candidate digest mismatch")
+          if artifacts.get("auditReportDigest") != audit_digest:
+              raise SystemExit("manifest audit digest mismatch")
+          if artifacts.get("productionBuildDigest") != "":
+              raise SystemExit("candidate manifest contains a production digest")
+
+          staged_root = Path(os.environ["RUNNER_TEMP"]) / "attested-dist"
+          if staged_root.exists():
+              shutil.rmtree(staged_root)
+          shutil.copytree(root, staged_root)
+          staged_story_root = staged_root / "story-data"
+          staged_manifest_path = staged_story_root / "manifest.json"
+          staged_manifest = json.loads(
+              staged_manifest_path.read_text(encoding="utf-8")
+          )
+          staged_manifest["artifacts"]["productionBuildDigest"] = (
+              production_digest
+          )
+          serialized_manifest = canonical_json_bytes(staged_manifest)
+          staged_manifest_path.write_bytes(serialized_manifest)
+
+          attestation = {
+              "schemaVersion": 2,
+              "attestedAtUtc": datetime.now(timezone.utc).isoformat(),
+              "candidateArtifactDigest": candidate_digest,
+              "auditReportDigest": audit_digest,
+              "productionBuildDigest": production_digest,
+              "checks": checks,
+              "publishable": True,
+          }
+          serialized_attestation = canonical_json_bytes(attestation)
+          staged_attestation_path = (
+              staged_story_root / "release-attestation.json"
+          )
+          staged_attestation_path.write_bytes(serialized_attestation)
+
+          if candidate_tree_digest(staged_story_root) != candidate_digest:
+              raise SystemExit("attestation changed the candidate digest")
+          if file_digest(staged_story_root / "audit-report.json") != audit_digest:
+              raise SystemExit("attestation changed the audit digest")
+          if production_tree_digest(staged_root) != production_digest:
+              raise SystemExit("attestation changed the production digest")
+          if any(attestation["checks"].get(key) is not True for key in required_checks):
+              raise SystemExit("release attestation checks are incomplete")
+          if attestation.get("publishable") is not True:
+              raise SystemExit("release attestation is not publishable")
+          scan_for_secrets([staged_root])
+
+          atomic_promote(staged_root, root)
+          if candidate_tree_digest(story_root) != candidate_digest:
+              raise SystemExit("deployed candidate digest changed")
+          if file_digest(audit_path) != audit_digest:
+              raise SystemExit("deployed audit digest changed")
+          if production_tree_digest(root) != production_digest:
+              raise SystemExit("deployed production digest changed")
+          if manifest_path.read_bytes() != serialized_manifest:
+              raise SystemExit("deployed manifest bytes changed")
+          if attestation_path.read_bytes() != serialized_attestation:
+              raise SystemExit("deployed attestation bytes changed")
+          scan_for_secrets([root])
+          PY
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: dist
+
+  deploy:
+    name: Deploy GitHub Pages
+    if: github.event_name != 'pull_request' && github.ref_name == github.event.repository.default_branch
+    needs: attest
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy
+        id: deployment
+        uses: actions/deploy-pages@v4
