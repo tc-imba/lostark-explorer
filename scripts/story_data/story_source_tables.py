@@ -20,6 +20,9 @@ class SceneReplayRow:
     cond_quest_id: int
     scene_group_name_key: str
     scene_name_key: str
+    scene_group_index: int
+    scene_index: int
+    scene_sub_index: int
     source_row: int
 
 
@@ -94,6 +97,9 @@ def _read_scene_replays(efgame_root: Path) -> dict[int, SceneReplayRow]:
                 CondQuestId,
                 SceneGroupName,
                 SceneName,
+                SceneGroupIndex,
+                SceneIndex,
+                SceneSubIndex,
                 SourceRow
             FROM SceneReplay
             ORDER BY PrimaryKey, SecondaryKey, SourceRow
@@ -113,6 +119,9 @@ def _read_scene_replays(efgame_root: Path) -> dict[int, SceneReplayRow]:
                     cond_quest_id=int(row["CondQuestId"]),
                     scene_group_name_key=str(row["SceneGroupName"] or ""),
                     scene_name_key=str(row["SceneName"] or ""),
+                    scene_group_index=int(row["SceneGroupIndex"]),
+                    scene_index=int(row["SceneIndex"]),
+                    scene_sub_index=int(row["SceneSubIndex"]),
                     source_row=int(row["SourceRow"]),
                 ),
             )

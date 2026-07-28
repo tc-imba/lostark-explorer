@@ -96,6 +96,7 @@ def resolve_cutscenes(
     scene_replays: Sequence[SceneReplayRow],
     trigger_maps: Mapping[int, TriggerMapDocument],
     messages: Mapping[str, GameMessage | Mapping[str, Any] | str],
+    scene_dialogue_keys: Mapping[int, list[str]] | None = None,
 ) -> CutsceneResolution:
     """Confirm only candidates supported by compound or explicit evidence."""
     quest_id = quest.get("questId")
@@ -114,6 +115,7 @@ def resolve_cutscenes(
         str(value) for value in _quest_list(quest, "explicitCutsceneIds")
         if isinstance(value, str)
     }
+    scene_dialogue_keys = scene_dialogue_keys or {}
 
     confirmed: list[ResolvedCutscene] = []
     unconfirmed: list[ResolvedCutscene] = []
@@ -145,6 +147,11 @@ def resolve_cutscenes(
             and bool(trigger_unit.matinee_names)
         ):
             reasons.append("trigger-compound")
+        indexed_dialogue_keys = list(
+            scene_dialogue_keys.get(scene.scene_replay_id, [])
+        )
+        if scene.zone_id in quest_zones and indexed_dialogue_keys:
+            reasons.append("zone-cinematic")
         if explicit_candidate:
             reasons.append("explicit-reference")
 
@@ -154,6 +161,9 @@ def resolve_cutscenes(
             if trigger_unit is not None
             else []
         )
+        for key in indexed_dialogue_keys:
+            if key not in dialogue_keys:
+                dialogue_keys.append(key)
         entries = _dialogue_entries(
             cutscene_id,
             dialogue_keys,

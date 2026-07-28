@@ -47,13 +47,16 @@ class StorySourceTableTests(unittest.TestCase):
                     CondQuestId INTEGER,
                     SceneGroupName TEXT,
                     SceneName TEXT,
+                    SceneGroupIndex INTEGER,
+                    SceneIndex INTEGER,
+                    SceneSubIndex INTEGER,
                     SourceRow INTEGER
                 )
                 """,
                 """
                 INSERT INTO SceneReplay VALUES (
                     1000104, 0, '石板过场', 10201, 10001, 202001,
-                    'scene.group.1', 'scene.name.1000104', 10
+                    'scene.group.1', 'scene.name.1000104', 1, 4, 0, 10
                 )
                 """,
             ],
@@ -178,6 +181,7 @@ class StorySourceTableTests(unittest.TestCase):
             202001,
             catalog.scene_replays[1000104].cond_quest_id,
         )
+        self.assertEqual(4, catalog.scene_replays[1000104].scene_index)
         self.assertEqual([10201], catalog.quest_zones[202001])
         self.assertEqual(
             [4501101, 4501102],

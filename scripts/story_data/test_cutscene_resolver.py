@@ -49,6 +49,9 @@ def scene(
         cond_quest_id=quest,
         scene_group_name_key=f"scene.group.{scene_id}",
         scene_name_key=f"scene.name.{scene_id}",
+        scene_group_index=1,
+        scene_index=1,
+        scene_sub_index=0,
         source_row=scene_id,
     )
 
@@ -159,6 +162,22 @@ class CutsceneResolverTests(unittest.TestCase):
 
         self.assertEqual(["C1000101"], [item.cutscene_id for item in result.confirmed])
         self.assertIn("trigger-compound", result.confirmed[0].confirmation_reasons)
+
+    def test_quest_zone_and_scene_index_dialogue_are_compound_confirmation(self):
+        key = "cin.10212_01_01"
+        result = resolve_cutscenes(
+            quest=quest_fixture(201004, zones=[10212]),
+            scene_replays=[
+                scene(1000101, quest=201004, zone=10212, trigger=10001)
+            ],
+            trigger_maps={},
+            messages={key: GameMessage("艾伦抵达莱恩哈特。", "")},
+            scene_dialogue_keys={1000101: [key]},
+        )
+
+        self.assertEqual(["C1000101"], [item.cutscene_id for item in result.confirmed])
+        self.assertIn("zone-cinematic", result.confirmed[0].confirmation_reasons)
+        self.assertEqual("艾伦抵达莱恩哈特。", result.confirmed[0].entries[0].text_zh)
 
     def test_explicit_cutscene_reference_confirms_without_condquest(self):
         result = resolve_cutscenes(
