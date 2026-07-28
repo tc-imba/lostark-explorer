@@ -450,7 +450,10 @@ function LegacyScreenplayView({
 interface CinematicScreenplayViewProps {
   document: MainStoryDocument | SideStoryDocument;
   activeShotId?: string;
-  renderCitation: (reference: SourceReference) => ReactNode;
+  renderCitation: (
+    reference: SourceReference,
+    shotId?: string,
+  ) => ReactNode;
 }
 
 function sourceReference(evidenceId: string): SourceReference | null {
@@ -615,7 +618,7 @@ function CinematicScreenplayView({
                         const reference = sourceReference(evidenceId);
                         return reference ? (
                           <span key={evidenceId}>
-                            {renderCitation(reference)}
+                            {renderCitation(reference, shot.shotId)}
                           </span>
                         ) : null;
                       })}
