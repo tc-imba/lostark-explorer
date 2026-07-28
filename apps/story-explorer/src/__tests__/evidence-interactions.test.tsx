@@ -3,7 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { CitationChip } from "../components/CitationChip";
+import { ReferenceWorkspace } from "../components/ReferenceWorkspace";
 import { installFixtureFetch } from "../test-data/fixtureFetch";
+import type {
+  CutsceneSource,
+  SideMainMatch,
+  SourceQuest,
+} from "../types";
 
 describe("citation and evidence interaction", () => {
   beforeEach(() => {
@@ -162,5 +168,106 @@ describe("citation and evidence interaction", () => {
       "必须继续前进。",
     );
     expect(window.location.hash).toBe(before);
+  });
+
+  it("opens the exact cutscene item in the cutscene reference tab", () => {
+    const cutscene: CutsceneSource = {
+      cutsceneId: "C1000104",
+      status: "confirmed",
+      questIds: [1],
+      characterIds: ["CHR1"],
+      entries: [
+        {
+          evidenceId: "C1000104:dialogue:0003",
+          sequence: 3,
+          textZh: "必须继续前进。",
+          characterId: "CHR1",
+        },
+      ],
+    };
+
+    render(
+      <ReferenceWorkspace
+        activeReference={{
+          type: "cutscene",
+          refId: "C1000104",
+          itemId: "C1000104:dialogue:0003",
+        }}
+        questIndex={{}}
+        cutsceneIndex={{ C1000104: cutscene }}
+        supplements={[]}
+        returnHref="#/main/1?shot=shot-1-007"
+      />,
+    );
+
+    expect(screen.getByRole("tab", { name: "过场参考" })).toHaveAttribute(
+      "aria-selected",
+      "true",
+    );
+    expect(
+      screen.getByTestId("reference-C1000104:dialogue:0003"),
+    ).toBeVisible();
+    expect(screen.getByRole("link", { name: "返回当前镜头" })).toHaveAttribute(
+      "href",
+      "#/main/1?shot=shot-1-007",
+    );
+  });
+
+  it("shows quest indexes and supplement explanations with side links", async () => {
+    const user = userEvent.setup();
+    const quest: SourceQuest = {
+      questId: 100,
+      title: "守望者的请求",
+      inferredMainStory: true,
+      fullArcCombination: [],
+      referencedQuestIds: [],
+      evidence: [
+        {
+          evidenceId: "Q100:summary:0001",
+          questId: 100,
+          localizationKey: "que.100.summary",
+          kind: "summary",
+          rawChinese: "守望者讲述红光。",
+          normalizedChinese: "守望者讲述边境升起红光。",
+          explicitlyReferenced: true,
+          sourceOrder: 0,
+        },
+      ],
+    };
+    const supplement: SideMainMatch = {
+      sideStoryId: "S100",
+      level: "high",
+      target: {
+        storylineId: "1",
+        sceneId: "scene-1-001",
+        shotId: "shot-1-007",
+      },
+      placement: "during",
+      supplementType: "worldbuilding",
+      explanationZh: "共享区域与角色，并得到文本支持。",
+      evidenceSignals: [
+        { kind: "shared-zone" },
+        { kind: "shared-character" },
+      ],
+      availabilityWarnings: [],
+      defaultRecommendation: true,
+    };
+
+    render(
+      <ReferenceWorkspace
+        questIndex={{ Q100: quest }}
+        cutsceneIndex={{}}
+        supplements={[supplement]}
+      />,
+    );
+
+    expect(screen.getByText("守望者的请求")).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "补充建议" }));
+    expect(
+      screen.getByText("共享区域与角色，并得到文本支持。"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("link", { name: "打开支线电影剧本 S100" }),
+    ).toHaveAttribute("href", "#/side/S100");
   });
 });
