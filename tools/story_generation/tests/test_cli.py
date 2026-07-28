@@ -1,0 +1,124 @@
+import unittest
+from types import SimpleNamespace
+
+from tools.story_generation import cli
+from tools.story_generation.prompts import (
+    ADAPTATION_POLICY_VERSION,
+    editorial_source_digest,
+)
+
+
+def source_fixture():
+    storyline = {
+        "storylineId": "1",
+        "groupIds": [1],
+        "slug": "1",
+        "questIds": [1],
+        "orderBasis": "numeric",
+        "orderNotes": [],
+    }
+    quests = [
+        {
+            "questId": 1,
+            "title": "开始",
+            "evidence": [
+                {
+                    "evidenceId": "Q1:summary:0001",
+                    "questId": 1,
+                    "kind": "summary",
+                    "normalizedChinese": "村庄受到威胁。",
+                }
+            ],
+        }
+    ]
+    return storyline, quests
+
+
+def metadata_fixture(storyline, quests):
+    return {
+        "titleZh": "第一故事线",
+        "synopsisFacts": [
+            {
+                "textZh": "村庄受到威胁",
+                "evidenceIds": ["Q1:summary:0001"],
+                "questIds": [1],
+            }
+        ],
+        "sceneHeadings": {"1": "村庄"},
+        "orderingNotes": [],
+        "characterProposals": [],
+        "metadataAudit": {
+            "sourceDigest": editorial_source_digest(storyline, quests),
+            "policyVersion": ADAPTATION_POLICY_VERSION,
+            "checks": {
+                "synopsisFacts": True,
+                "characterProposals": True,
+                "adaptationPolicy": True,
+            },
+            "findings": [],
+        },
+    }
+
+
+class CliIntegrationTests(unittest.TestCase):
+    def test_cli_accepts_main_generation_and_validation_sources(self):
+        generate = cli._parser().parse_args(
+            [
+                "generate-main",
+                "--source",
+                "story-sources.json",
+                "--storyline",
+                "1",
+                "--invalidate",
+                "main:1",
+            ]
+        )
+        validate = cli._parser().parse_args(
+            [
+                "validate-main",
+                "--source",
+                "story-sources.json",
+            ]
+        )
+
+        self.assertEqual("generate-main", generate.mode)
+        self.assertEqual("story-sources.json", str(generate.source))
+        self.assertEqual("1", generate.storyline)
+        self.assertEqual(["main:1"], generate.invalidate)
+        self.assertEqual("validate-main", validate.mode)
+
+    def test_cli_repair_validator_binds_model_metadata_to_exact_source(self):
+        storyline, quests = source_fixture()
+        validator = cli._editorial_validator(storyline, quests)
+        valid = metadata_fixture(storyline, quests)
+        self.assertEqual([], validator(valid))
+
+        invalid = metadata_fixture(storyline, quests)
+        invalid["synopsisFacts"][0]["evidenceIds"] = ["Q1:missing:0001"]
+        invalid["metadataAudit"]["sourceDigest"] = "wrong"
+        errors = validator(invalid)
+        self.assertTrue(
+            any("citations" in error for error in errors),
+            errors,
+        )
+        self.assertTrue(
+            any("source digest" in error for error in errors),
+            errors,
+        )
+
+    def test_cli_forwards_every_registered_sensitive_provider_value(self):
+        config = SimpleNamespace(
+            sensitive_values=(
+                "provider-secret",
+                "Sensitive Provider",
+                "https://proxy.example/v1/responses",
+            )
+        )
+        self.assertEqual(
+            config.sensitive_values,
+            cli._pipeline_sensitive_values(config),
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

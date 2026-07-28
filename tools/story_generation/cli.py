@@ -1,0 +1,184 @@
+"""Command-line entry point for pilot, generation, validation, and auto modes."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+from .cache import DigestCache
+from .client import ResponsesClient, resolve_client_config
+from .corpus import (
+    build_corpus,
+    build_main_corpus,
+    load_canonical,
+    load_compact_aid,
+    load_enriched_source,
+)
+from .pipeline import StoryPipeline
+from .prompts import (
+    build_editorial_prompt,
+    editorial_source_digest,
+    validate_editorial_metadata,
+)
+
+
+DEFAULT_CANONICAL = Path(
+    r"C:\Users\ADMIN\AppData\Local\Temp\claude-agent-tmp"
+    r"\lostark-quests-verified.json"
+)
+DEFAULT_COMPACT = Path(
+    r"C:\Users\ADMIN\AppData\Local\Temp\claude-agent-tmp"
+    r"\lostark-story-main.zh.jsonl"
+)
+
+
+def _editorial_validator(storyline, quests):
+    evidence_index = {
+        item["evidenceId"]: item
+        for quest in quests
+        for item in quest["evidence"]
+    }
+    source_digest = editorial_source_digest(storyline, quests)
+    return lambda value: validate_editorial_metadata(
+        value,
+        storyline["questIds"],
+        evidence_index=evidence_index,
+        source_digest=source_digest,
+    )
+
+
+def _pipeline_sensitive_values(config) -> tuple[str, ...]:
+    return tuple(config.sensitive_values)
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="lostark-story",
+        description="Generate and validate audited Lost Ark story artifacts.",
+    )
+    parser.add_argument(
+        "mode",
+        choices=(
+            "pilot",
+            "generate",
+            "validate",
+            "auto",
+            "generate-main",
+            "validate-main",
+        ),
+    )
+    parser.add_argument("--input", type=Path, default=DEFAULT_CANONICAL)
+    parser.add_argument("--compact-aid", type=Path, default=DEFAULT_COMPACT)
+    parser.add_argument(
+        "--source",
+        type=Path,
+        default=Path(".story-work/story-sources.json"),
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        default=Path("apps/story-explorer/public/story-data"),
+    )
+    parser.add_argument("--work-dir", type=Path, default=Path(".story-work"))
+    parser.add_argument("--cache-dir", type=Path, default=Path(".story-cache"))
+    parser.add_argument("--auth-file", type=Path)
+    parser.add_argument("--codex-home", type=Path)
+    parser.add_argument("--allow-remote-proxy", action="store_true")
+    parser.add_argument("--no-cache", action="store_true")
+    parser.add_argument("--storyline")
+    parser.add_argument("--invalidate", action="append", default=[])
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    main_mode = args.mode in {"generate-main", "validate-main"}
+    if main_mode:
+        corpus = build_main_corpus(load_enriched_source(args.source))
+    else:
+        corpus = build_corpus(
+            load_canonical(args.input),
+            load_compact_aid(args.compact_aid),
+        )
+    sensitive_values = []
+    if args.mode in {"validate", "validate-main"}:
+        def unavailable_generator(storyline, quests):
+            raise RuntimeError("validate mode performs no model calls")
+
+        generator = unavailable_generator
+    elif not main_mode:
+        config = resolve_client_config(
+            auth_file=args.auth_file,
+            codex_home=args.codex_home,
+            allow_remote_proxy=args.allow_remote_proxy,
+        )
+        sensitive_values = _pipeline_sensitive_values(config)
+        client = ResponsesClient(config)
+
+        def generator(storyline, quests):
+            prompt = build_editorial_prompt(storyline, quests)
+            return client.generate_json(
+                prompt,
+                validator=_editorial_validator(storyline, quests),
+            )
+    else:
+        def generator(storyline, quests):
+            raise RuntimeError("main-v2 uses its deterministic assembly path")
+
+    pipeline = StoryPipeline(
+        corpus=corpus,
+        metadata_generator=generator,
+        cache=DigestCache(args.cache_dir),
+        work_root=args.work_dir,
+        public_root=args.output,
+        sensitive_values=sensitive_values,
+    )
+    for invalidation in args.invalidate:
+        if invalidation.startswith("main:"):
+            pipeline.invalidate_main_storyline_cache(
+                invalidation.split(":", 1)[1]
+            )
+        elif main_mode:
+            raise RuntimeError(
+                "main cache invalidation must use main:<storylineId>"
+            )
+        else:
+            pipeline.invalidate_storyline_cache(invalidation)
+    if args.mode == "generate-main":
+        result = pipeline.run_main(
+            no_cache=args.no_cache,
+            storyline_id=args.storyline,
+        )
+        print(
+            f"generated {len(result['documents'])} main storylines; "
+            f"candidate="
+            f"{str(result['audit']['candidateContentPassed']).lower()}"
+        )
+        return 0 if result["audit"]["candidateContentPassed"] else 1
+    if args.mode == "validate-main":
+        result = pipeline.validate_main(storyline_id=args.storyline)
+        print(
+            "validated main screenplay candidate; "
+            f"candidate={str(result['candidateContentPassed']).lower()}"
+        )
+        return 0 if result["candidateContentPassed"] else 1
+    result = pipeline.run(
+        args.mode,
+        no_cache=args.no_cache,
+        storyline_id=args.storyline,
+    )
+    if args.mode == "validate":
+        print(
+            f"validated {result['validStorylines']}/{result['totalStorylines']} storylines"
+        )
+        return 0 if result["candidateContentPassed"] else 1
+    print(
+        f"generated {len(result['documents'])} storylines; "
+        f"candidate={str(result['audit']['candidateContentPassed']).lower()}; "
+        f"promoted={str(result['promoted']).lower()}"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
