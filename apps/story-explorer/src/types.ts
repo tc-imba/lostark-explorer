@@ -482,6 +482,9 @@ export interface SideManifestEntry {
   questIds: number[];
   cutsceneCount: number;
   availability: SideAvailability;
+  categories?: string[];
+  regions?: string[];
+  matchedMainStorylineIds?: string[];
   storyPath: string;
   jsonPath: string;
   markdownPath: string;

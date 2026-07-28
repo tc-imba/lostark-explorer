@@ -3,8 +3,14 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { ScreenplayView } from "../components/ScreenplayView";
+import { StoryNavigation } from "../components/StoryNavigation";
 import { installFixtureFetch } from "../test-data/fixtureFetch";
-import type { MainStoryDocument, SideStoryDocument } from "../types";
+import type {
+  MainManifest,
+  SideManifest,
+  MainStoryDocument,
+  SideStoryDocument,
+} from "../types";
 
 function cinematicDocument(): MainStoryDocument {
   return {
@@ -179,6 +185,113 @@ describe("storyline navigation and screenplay rendering", () => {
     ).toBeVisible();
     expect(screen.getByText("守望者回忆灾祸前夜。")).toBeVisible();
     expect(screen.getByText("无可见角色")).toBeVisible();
+  });
+
+  it("sorts main navigation naturally and filters scalable side discovery", async () => {
+    const user = userEvent.setup();
+    const mainManifest: MainManifest = {
+      schemaVersion: 2,
+      sourceDigest: "sha256:fixture",
+      totals: {
+        mainQuests: "3 / 3",
+        mainStorylines: "3 / 3",
+      },
+      artifacts: {},
+      storylines: ["10", "1", "2"].map((storylineId) => ({
+        storylineId,
+        groupIds: [Number(storylineId)],
+        slug: storylineId,
+        displayTitle: `故事线 ${storylineId}`,
+        questCount: 1,
+        questIds: [Number(storylineId)],
+        cutsceneCount: 0,
+        storyPath: `main/storylines/${storylineId}.json`,
+        jsonPath: `main/downloads/${storylineId}.json`,
+        markdownPath: `main/downloads/${storylineId}.md`,
+      })),
+    };
+    const sideManifest: SideManifest = {
+      schemaVersion: 2,
+      sourceDigest: "sha256:fixture",
+      totals: {
+        classifiedNonMainQuests: 2,
+        narrativeQuestSummaries: 2,
+        sideStories: 2,
+        matches: 1,
+      },
+      artifacts: {},
+      mainDocumentDigests: {},
+      stories: [
+        {
+          sideStoryId: "S100",
+          titleZh: "名叫艾伦的圣疗师",
+          shortSummaryZh: "角色背景。",
+          questCount: 1,
+          questIds: [100],
+          cutsceneCount: 0,
+          availability: {
+            classKeys: [],
+            repeatable: false,
+            historicalEvent: false,
+            warnings: [],
+          },
+          categories: ["narrative-character"],
+          regions: ["阿尔忒弥斯"],
+          matchedMainStorylineIds: ["1"],
+          storyPath: "side/stories/S100.json",
+          jsonPath: "side/downloads/S100.json",
+          markdownPath: "side/downloads/S100.md",
+        },
+        {
+          sideStoryId: "S200",
+          titleZh: "港口的传闻",
+          shortSummaryZh: "世界背景。",
+          questCount: 1,
+          questIds: [200],
+          cutsceneCount: 0,
+          availability: {
+            classKeys: [],
+            repeatable: false,
+            historicalEvent: false,
+            warnings: [],
+          },
+          categories: ["narrative-world"],
+          regions: ["卢特兰"],
+          matchedMainStorylineIds: ["2"],
+          storyPath: "side/stories/S200.json",
+          jsonPath: "side/downloads/S200.json",
+          markdownPath: "side/downloads/S200.md",
+        },
+      ],
+    };
+
+    render(
+      <StoryNavigation
+        mainManifest={mainManifest}
+        sideManifest={sideManifest}
+        route={{ kind: "main", storylineId: "1" }}
+      />,
+    );
+
+    const links = screen.getAllByTestId("main-storyline-link");
+    expect(links.map((link) => link.textContent?.trim()[0])).toEqual([
+      "1",
+      "2",
+      "1",
+    ]);
+    expect(links[0]).toHaveTextContent(/^1/);
+    expect(links[2]).toHaveTextContent(/^10/);
+
+    await user.click(screen.getByRole("tab", { name: "支线" }));
+    await user.type(
+      screen.getByRole("searchbox", { name: "筛选支线" }),
+      "艾伦",
+    );
+    expect(screen.getByText("名叫艾伦的圣疗师")).toBeVisible();
+    expect(screen.queryByText("港口的传闻")).not.toBeInTheDocument();
+    expect(screen.getByLabelText("支线类别")).toBeInTheDocument();
+    expect(screen.getByLabelText("支线区域")).toBeInTheDocument();
+    expect(screen.getByLabelText("关联主线")).toBeInTheDocument();
   });
 
   it("renders every screenplay block type with restrained semantic labels", async () => {

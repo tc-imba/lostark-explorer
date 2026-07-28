@@ -1246,6 +1246,97 @@ input:focus-visible,
   color: var(--muted);
 }
 
+.story-kind-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border-bottom: 1px solid var(--line);
+}
+
+.story-kind-tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  padding: 11px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.story-kind-tabs button[data-state="active"] {
+  border-bottom-color: var(--red);
+  color: var(--ink);
+  font-weight: 850;
+}
+
+.scene-index,
+.side-navigation {
+  padding: 14px;
+}
+
+.scene-index ol,
+.side-story-list {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scene-index a,
+.side-story-list a {
+  display: grid;
+  gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 10px;
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.side-search {
+  display: grid;
+  gap: 5px;
+}
+
+.side-search input,
+.side-filters select {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 8px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.side-filters {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 7px;
+  margin-top: 8px;
+}
+
+.side-filters label {
+  display: grid;
+  gap: 4px;
+  font-size: 0.65rem;
+}
+
+.side-result-count,
+.side-story-list small,
+.side-story-list span {
+  color: var(--muted);
+  font-size: 0.68rem;
+}
+
+.load-more {
+  width: 100%;
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 9px;
+  background: transparent;
+  cursor: pointer;
+}
+
 @media (max-width: 1279px) {
   .workspace {
     grid-template-columns: minmax(0, 1fr);
