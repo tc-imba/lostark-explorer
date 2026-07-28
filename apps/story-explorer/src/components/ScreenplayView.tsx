@@ -19,6 +19,7 @@ import type {
   SourceReference,
   StorylineDocument,
 } from "../types";
+import { buildStoryHash } from "../lib/routes";
 import { CitationChip } from "./CitationChip";
 
 const blockLabels: Record<ScreenplayBlockType, string> = {
@@ -305,6 +306,15 @@ function LegacyScreenplayView({
                     return (
                       <CitationChip
                         key={`${block.blockId}-${questId}`}
+                        href={buildStoryHash(
+                          story.storyline.storylineId,
+                          {
+                            questId,
+                            evidenceIds,
+                            blockId: block.blockId,
+                            returnAnchor,
+                          },
+                        )}
                         questId={questId}
                         evidenceIds={evidenceIds}
                         returnAnchor={returnAnchor}
@@ -398,6 +408,18 @@ function LegacyScreenplayView({
                 {entry.questIds.map((questId) => (
                   <CitationChip
                     key={`${entry.appendixEntryId}-${questId}`}
+                    href={buildStoryHash(
+                      story.storyline.storylineId,
+                      {
+                        questId,
+                        evidenceIds: entry.evidenceIds.filter((candidate) =>
+                          candidate.startsWith(`Q${questId}:`),
+                        ),
+                        blockId: entry.appendixEntryId,
+                        returnAnchor: `citation-${entry.appendixEntryId}-${questId}`,
+                        appendixEntryId: entry.appendixEntryId,
+                      },
+                    )}
                     questId={questId}
                     evidenceIds={entry.evidenceIds.filter((candidate) =>
                       candidate.startsWith(`Q${questId}:`),
