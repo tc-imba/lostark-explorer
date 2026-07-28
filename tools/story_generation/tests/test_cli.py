@@ -2,6 +2,7 @@ import unittest
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from tools.story_generation import cli
 from tools.story_generation.prompts import (
@@ -214,6 +215,42 @@ class CliIntegrationTests(unittest.TestCase):
             config.secret_values,
             cli._pipeline_secret_values(config),
         )
+
+    def test_full_cli_applies_typed_targeted_invalidations(self):
+        pipeline = mock.Mock()
+
+        cli._apply_full_invalidations(
+            pipeline,
+            [
+                "main:1",
+                "side-quest:105103",
+                "side-story:S105103",
+                "side-match:S105103",
+            ],
+        )
+
+        pipeline.invalidate_main_storyline_cache.assert_called_once_with("1")
+        pipeline.invalidate_side_quest_cache.assert_called_once_with(105103)
+        pipeline.invalidate_side_story_cache.assert_called_once_with(
+            "S105103"
+        )
+        pipeline.invalidate_side_match_cache.assert_called_once_with(
+            "S105103"
+        )
+
+    def test_full_cli_rejects_untyped_or_unknown_invalidations(self):
+        pipeline = mock.Mock()
+
+        for invalidation in ("1", "storyline:1", "side-quest:not-a-number"):
+            with self.subTest(invalidation=invalidation):
+                with self.assertRaisesRegex(
+                    RuntimeError,
+                    "full cache invalidation requires",
+                ):
+                    cli._apply_full_invalidations(
+                        pipeline,
+                        [invalidation],
+                    )
 
 
 if __name__ == "__main__":

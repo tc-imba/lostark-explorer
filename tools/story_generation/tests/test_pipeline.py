@@ -717,6 +717,71 @@ class FullPipelineTests(unittest.TestCase):
             )
             self.assertFalse((root / "public").exists())
 
+    def test_targeted_invalidations_delegate_to_main_and_side_caches(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pipeline = FullStoryPipeline(
+                source={
+                    "schemaVersion": 2,
+                    "sourceDigest": "sha256:full-invalidation-fixture",
+                    "counts": {
+                        "quests": 4006,
+                        "main": 631,
+                        "nonMain": 3375,
+                        "cutscenes": 0,
+                        "characters": 0,
+                    },
+                    "quests": [],
+                    "cutscenes": [],
+                    "characters": [],
+                    "warnings": [],
+                },
+                cache=DigestCache(root / "cache"),
+                work_root=root / "work",
+                public_root=root / "public",
+                main_root=root / "main",
+            )
+            main_helper = mock.Mock()
+            side_helper = mock.Mock()
+            main_helper.invalidate_main_storyline_cache.return_value = True
+            side_helper.invalidate_side_quest_cache.return_value = True
+            side_helper.invalidate_side_story_cache.return_value = True
+            side_helper.invalidate_side_match_cache.return_value = True
+
+            with mock.patch.object(
+                pipeline,
+                "_main",
+                return_value=main_helper,
+            ), mock.patch.object(
+                pipeline,
+                "_side",
+                return_value=side_helper,
+            ):
+                self.assertTrue(
+                    pipeline.invalidate_main_storyline_cache("1")
+                )
+                self.assertTrue(pipeline.invalidate_side_quest_cache(105103))
+                self.assertTrue(
+                    pipeline.invalidate_side_story_cache("S105103")
+                )
+                self.assertTrue(
+                    pipeline.invalidate_side_match_cache("S105103")
+                )
+
+            main_helper.invalidate_main_storyline_cache.assert_called_once_with(
+                "1"
+            )
+            side_helper.invalidate_side_quest_cache.assert_called_once_with(
+                105103
+            )
+            side_helper.invalidate_side_story_cache.assert_called_once_with(
+                "S105103"
+            )
+            side_helper.invalidate_side_match_cache.assert_called_once_with(
+                "S105103",
+                main_root=root / "main",
+            )
+
 
 class FullReleaseTests(unittest.TestCase):
     def release_fixture(self, root, *, fail_e2e=False):

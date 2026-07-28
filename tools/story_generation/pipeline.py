@@ -2765,6 +2765,29 @@ class FullStoryPipeline:
             secret_values=self.secret_values,
         )
 
+    def _main(self) -> StoryPipeline:
+        if self._main_pipeline is None:
+            self._main_pipeline = self._story_pipeline(
+                corpus=build_main_corpus(self.source),
+                public_root=self.main_root,
+            )
+        return self._main_pipeline
+
+    def invalidate_main_storyline_cache(self, storyline_id: str) -> bool:
+        return self._main().invalidate_main_storyline_cache(storyline_id)
+
+    def invalidate_side_quest_cache(self, quest_id: int) -> bool:
+        return self._side().invalidate_side_quest_cache(quest_id)
+
+    def invalidate_side_story_cache(self, side_story_id: str) -> bool:
+        return self._side().invalidate_side_story_cache(side_story_id)
+
+    def invalidate_side_match_cache(self, side_story_id: str) -> bool:
+        return self._side().invalidate_side_match_cache(
+            side_story_id,
+            main_root=self.main_root,
+        )
+
     def _stage_source(self, context: dict[str, Any]) -> dict[str, Any]:
         del context
         counts = self.source.get("counts") or {}
@@ -2797,11 +2820,7 @@ class FullStoryPipeline:
 
     def _stage_main(self, context: dict[str, Any]) -> dict[str, Any]:
         del context
-        self._main_pipeline = self._story_pipeline(
-            corpus=build_main_corpus(self.source),
-            public_root=self.main_root,
-        )
-        return self._main_pipeline.run_main(no_cache=self.no_cache)
+        return self._main().run_main(no_cache=self.no_cache)
 
     def _side(self) -> StoryPipeline:
         if self._side_pipeline is None:

@@ -55,6 +55,37 @@ def _pipeline_secret_values(config) -> tuple[str, ...]:
     return tuple(config.secret_values)
 
 
+def _apply_full_invalidations(
+    pipeline: FullStoryPipeline,
+    invalidations: list[str],
+) -> None:
+    for invalidation in invalidations:
+        prefix, separator, value = invalidation.partition(":")
+        if not separator or not value:
+            raise RuntimeError(
+                "full cache invalidation requires a typed prefix and value"
+            )
+        if prefix == "main":
+            pipeline.invalidate_main_storyline_cache(value)
+        elif prefix == "side-quest":
+            try:
+                quest_id = int(value)
+            except ValueError as error:
+                raise RuntimeError(
+                    "full cache invalidation requires a numeric side quest ID"
+                ) from error
+            pipeline.invalidate_side_quest_cache(quest_id)
+        elif prefix == "side-story":
+            pipeline.invalidate_side_story_cache(value)
+        elif prefix == "side-match":
+            pipeline.invalidate_side_match_cache(value)
+        else:
+            raise RuntimeError(
+                "full cache invalidation requires one of "
+                "main, side-quest, side-story, or side-match"
+            )
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lostark-story",
@@ -160,6 +191,7 @@ def main(argv: list[str] | None = None) -> int:
             no_cache=args.no_cache,
             progress=lambda stage: print(f"[full] {stage}"),
         )
+        _apply_full_invalidations(pipeline, args.invalidate)
         result = pipeline.run(args.mode)
         if args.mode == "validate-full":
             print(
