@@ -1,0 +1,15 @@
+{
+  "name": "lostark-explorer",
+  "private": true,
+  "scripts": {
+    "story:cli": "node -e \"const { spawnSync } = require('node:child_process'); const windows = process.platform === 'win32'; const command = windows ? 'py' : 'python3'; const prefix = windows ? ['-3'] : []; const result = spawnSync(command, [...prefix, '-m', 'tools.story_generation.cli', ...process.argv.slice(1)], { stdio: 'inherit' }); if (result.error) { console.error(result.error.message); process.exit(1); } process.exit(result.status ?? 1);\"",
+    "story:pilot": "npm run story:cli -- pilot",
+    "story:generate": "npm run story:cli -- generate",
+    "story:validate": "npm run story:cli -- validate",
+    "story:auto": "npm run story:cli -- auto",
+    "story:source": "npm run story:cli -- source",
+    "story:full": "npm run story:cli -- generate-full",
+    "story:validate-full": "npm run story:cli -- validate-full",
+    "story:auto-full": "npm run story:cli -- auto-full"
+  }
+}

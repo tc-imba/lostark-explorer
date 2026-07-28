@@ -1,4 +1,6 @@
 import unittest
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 from tools.story_generation import cli
@@ -61,6 +63,60 @@ def metadata_fixture(storyline, quests):
 
 
 class CliIntegrationTests(unittest.TestCase):
+    def test_cli_accepts_source_and_full_corpus_modes(self):
+        source = cli._parser().parse_args(
+            [
+                "source",
+                "--input",
+                "quests.json",
+                "--efgame",
+                "EFGame",
+                "--source-output",
+                "story-sources.json",
+            ]
+        )
+        generate = cli._parser().parse_args(["generate-full"])
+        validate = cli._parser().parse_args(["validate-full"])
+        auto = cli._parser().parse_args(
+            [
+                "auto-full",
+                "--efgame",
+                "EFGame",
+                "--output",
+                "public-story-data",
+            ]
+        )
+
+        self.assertEqual("source", source.mode)
+        self.assertEqual("quests.json", str(source.input))
+        self.assertEqual("EFGame", str(source.efgame))
+        self.assertEqual("story-sources.json", str(source.source_output))
+        self.assertEqual("generate-full", generate.mode)
+        self.assertEqual("validate-full", validate.mode)
+        self.assertEqual("auto-full", auto.mode)
+
+    def test_root_package_exposes_full_story_commands(self):
+        package = json.loads(
+            Path("package.json").read_text(encoding="utf-8")
+        )
+        scripts = package["scripts"]
+        self.assertEqual(
+            "npm run story:cli -- source",
+            scripts["story:source"],
+        )
+        self.assertEqual(
+            "npm run story:cli -- generate-full",
+            scripts["story:full"],
+        )
+        self.assertEqual(
+            "npm run story:cli -- validate-full",
+            scripts["story:validate-full"],
+        )
+        self.assertEqual(
+            "npm run story:cli -- auto-full",
+            scripts["story:auto-full"],
+        )
+
     def test_cli_accepts_main_generation_and_validation_sources(self):
         generate = cli._parser().parse_args(
             [

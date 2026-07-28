@@ -26,7 +26,7 @@ from tools.story_generation.export import (
     scan_for_secrets,
 )
 from tools.story_generation.corpus import storyline_sort_key
-from tools.story_generation.pipeline import StoryPipeline
+from tools.story_generation.pipeline import FullStoryPipeline, StoryPipeline
 from tools.story_generation.main_prompts import validate_main_assembly
 from tools.story_generation.prompts import (
     ADAPTATION_POLICY_VERSION,
@@ -622,6 +622,98 @@ class SecretScanTests(unittest.TestCase):
                     ("super-secret-token-123456",),
                     tuple(call.kwargs["registered_values"]),
                 )
+
+
+class FullPipelineTests(unittest.TestCase):
+    def test_declares_the_complete_cached_stage_order(self):
+        self.assertEqual(
+            (
+                "source",
+                "cutscenes",
+                "main",
+                "side-classification",
+                "side-summaries",
+                "side-screenplays",
+                "matching",
+                "export",
+                "candidate-audit",
+                "frontend-tests",
+                "promotion",
+            ),
+            FullStoryPipeline.STAGES,
+        )
+
+    def test_side_screenplay_failure_retains_prior_caches_and_blocks_release(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = DigestCache(root / "cache")
+            calls = []
+
+            def handler(stage):
+                def run(context):
+                    calls.append(stage)
+                    if stage == "side-screenplays":
+                        raise RuntimeError("side screenplay failed")
+                    return {"stage": stage}
+
+                return run
+
+            pipeline = FullStoryPipeline(
+                source={
+                    "schemaVersion": 2,
+                    "sourceDigest": "sha256:full-pipeline-fixture",
+                    "counts": {
+                        "quests": 4006,
+                        "main": 631,
+                        "nonMain": 3375,
+                        "cutscenes": 0,
+                        "characters": 0,
+                    },
+                    "quests": [],
+                    "cutscenes": [],
+                    "characters": [],
+                    "warnings": [],
+                },
+                cache=cache,
+                work_root=root / "work",
+                public_root=root / "public",
+                stage_handlers={
+                    stage: handler(stage)
+                    for stage in FullStoryPipeline.STAGES
+                },
+            )
+
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "side screenplay failed",
+            ):
+                pipeline.run("auto-full")
+
+            self.assertEqual(
+                [
+                    "source",
+                    "cutscenes",
+                    "main",
+                    "side-classification",
+                    "side-summaries",
+                    "side-screenplays",
+                ],
+                calls,
+            )
+            for stage in (
+                "source",
+                "cutscenes",
+                "main",
+                "side-classification",
+                "side-summaries",
+            ):
+                self.assertIsNotNone(
+                    cache.get(pipeline.stage_cache_key(stage))
+                )
+            self.assertIsNone(
+                cache.get(pipeline.stage_cache_key("side-screenplays"))
+            )
+            self.assertFalse((root / "public").exists())
 
 
 class MainSideExportTests(unittest.TestCase):

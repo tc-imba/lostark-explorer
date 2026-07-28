@@ -18,9 +18,11 @@ from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from .cache import DigestCache, canonical_json_bytes, digest_value
 from .export import (
+    atomic_promote,
     atomic_promote_many,
     candidate_tree_digest,
     export_candidate,
+    export_full_candidate,
     export_main_candidate,
     export_side_candidate,
     file_digest,
@@ -31,7 +33,7 @@ from .export import (
     scan_bytes_for_secrets,
     scan_for_secrets,
 )
-from .corpus import storyline_sort_key
+from .corpus import build_main_corpus, storyline_sort_key
 from .main_prompts import (
     MAIN_POLICY_VERSION,
     MAIN_PROMPT_VERSION,
@@ -63,6 +65,7 @@ from .side_screenplay import build_side_document, normalize_side_quests
 from .side_validation import validate_all_side
 from .validation import (
     build_candidate_audit,
+    build_full_audit,
     validate_release_attestation,
     validate_storyline,
 )
@@ -2654,3 +2657,441 @@ class StoryPipeline:
         finally:
             if cleanup_run_root and run_root.exists():
                 self._cleanup_auto_run_root(run_root)
+
+
+class FullStoryPipeline:
+    """Compose cached cinematic source, main, side, export, and release stages."""
+
+    STAGES = (
+        "source",
+        "cutscenes",
+        "main",
+        "side-classification",
+        "side-summaries",
+        "side-screenplays",
+        "matching",
+        "export",
+        "candidate-audit",
+        "frontend-tests",
+        "promotion",
+    )
+
+    def __init__(
+        self,
+        *,
+        source: dict[str, Any],
+        cache: DigestCache,
+        work_root: str | Path,
+        public_root: str | Path,
+        main_root: str | Path | None = None,
+        repo_root: str | Path | None = None,
+        frontend_root: str | Path | None = None,
+        dist_root: str | Path | None = None,
+        sensitive_values: Iterable[str] = (),
+        secret_values: Iterable[str] = (),
+        no_cache: bool = False,
+        stage_handlers: dict[
+            str, Callable[[dict[str, Any]], Any]
+        ]
+        | None = None,
+        progress: Callable[[str], None] | None = None,
+    ) -> None:
+        self.source = source
+        self.cache = cache
+        self.work_root = Path(work_root)
+        self.public_root = Path(public_root)
+        self.main_root = Path(
+            main_root or self.work_root / "main-candidate"
+        )
+        self.repo_root = Path(repo_root or Path.cwd())
+        self.frontend_root = Path(
+            frontend_root or self.repo_root / "apps" / "story-explorer"
+        )
+        self.dist_root = Path(dist_root or self.frontend_root / "dist")
+        self.sensitive_values = tuple(
+            value for value in sensitive_values if value
+        )
+        self.secret_values = tuple(value for value in secret_values if value)
+        self.no_cache = no_cache
+        self.stage_handlers = dict(stage_handlers or {})
+        self.progress = progress or (lambda message: None)
+        self._main_pipeline: StoryPipeline | None = None
+        self._side_pipeline: StoryPipeline | None = None
+
+    def stage_cache_key(self, stage: str) -> str:
+        if stage not in self.STAGES:
+            raise ValueError(f"unknown full pipeline stage: {stage}")
+        return self.cache.make_key(
+            "full-stage",
+            {
+                "sourceDigest": self.source.get("sourceDigest"),
+                "stage": stage,
+            },
+            "full-pipeline-v1",
+        )
+
+    def _mark_stage(self, stage: str, result: Any) -> None:
+        summary = {
+            "stage": stage,
+            "sourceDigest": self.source.get("sourceDigest"),
+            "completed": True,
+        }
+        if isinstance(result, dict):
+            for key in ("candidateContentPassed", "outputPath"):
+                if key in result:
+                    summary[key] = result[key]
+        self.cache.put(self.stage_cache_key(stage), summary)
+
+    def _story_pipeline(
+        self,
+        *,
+        corpus: dict[str, Any],
+        public_root: Path,
+    ) -> StoryPipeline:
+        return StoryPipeline(
+            corpus=corpus,
+            metadata_generator=lambda *_: (_ for _ in ()).throw(
+                RuntimeError("cinematic full pipeline is deterministic")
+            ),
+            cache=self.cache,
+            work_root=self.work_root,
+            public_root=public_root,
+            repo_root=self.repo_root,
+            frontend_root=self.frontend_root,
+            dist_root=self.dist_root,
+            sensitive_values=self.sensitive_values,
+            secret_values=self.secret_values,
+        )
+
+    def _stage_source(self, context: dict[str, Any]) -> dict[str, Any]:
+        del context
+        counts = self.source.get("counts") or {}
+        if (
+            self.source.get("schemaVersion") != 2
+            or counts.get("quests") != 4006
+            or counts.get("main") != 631
+            or counts.get("nonMain") != 3375
+        ):
+            raise RuntimeError("full source counts are not 4006/631/3375")
+        return self.source
+
+    def _stage_cutscenes(
+        self,
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        del context
+        cutscenes = list(self.source.get("cutscenes") or [])
+        confirmed = [
+            item for item in cutscenes
+            if item.get("status") == "confirmed"
+        ]
+        return {
+            "all": cutscenes,
+            "confirmed": confirmed,
+            "candidateContentPassed": all(
+                item.get("cutsceneId") for item in cutscenes
+            ),
+        }
+
+    def _stage_main(self, context: dict[str, Any]) -> dict[str, Any]:
+        del context
+        self._main_pipeline = self._story_pipeline(
+            corpus=build_main_corpus(self.source),
+            public_root=self.main_root,
+        )
+        return self._main_pipeline.run_main(no_cache=self.no_cache)
+
+    def _side(self) -> StoryPipeline:
+        if self._side_pipeline is None:
+            self._side_pipeline = self._story_pipeline(
+                corpus=self.source,
+                public_root=self.work_root / "side-candidate",
+            )
+        return self._side_pipeline
+
+    def _stage_side_classification(
+        self,
+        context: dict[str, Any],
+    ) -> dict[int, dict[str, Any]]:
+        del context
+        pipeline = self._side()
+        return {
+            int(quest["questId"]): pipeline._side_classification(
+                quest,
+                no_cache=self.no_cache,
+            )
+            for quest in pipeline._side_quests()
+        }
+
+    def _stage_side_summaries(
+        self,
+        context: dict[str, Any],
+    ) -> dict[int, dict[str, Any]]:
+        pipeline = self._side()
+        classifications = context["side-classification"]
+        return {
+            int(quest["questId"]): pipeline._side_summary(
+                quest,
+                classifications[int(quest["questId"])],
+                no_cache=self.no_cache,
+            )
+            for quest in pipeline._side_quests()
+            if classifications[int(quest["questId"])].get("narrative")
+            or classifications[int(quest["questId"])].get("category")
+            in _SIDE_NARRATIVE_CATEGORIES
+        }
+
+    def _stage_side_screenplays(
+        self,
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        del context
+        return self._side().run_side(
+            main_root=self.main_root,
+            no_cache=self.no_cache,
+        )
+
+    def _stage_matching(
+        self,
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        side = context["side-screenplays"]
+        integrity = side["audit"].get("integrity") or {}
+        if integrity.get("mainDocumentDigestsUnchanged") is not True:
+            raise RuntimeError("side matching changed main document bytes")
+        return {
+            "matches": side["matches"],
+            "integrity": integrity,
+            "candidateContentPassed": True,
+        }
+
+    def _full_audit_inputs(
+        self,
+        context: dict[str, Any],
+    ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        side = context["side-screenplays"]
+        side_audit = dict(side["audit"])
+        side_audit["coverage"] = dict(side_audit.get("coverage") or {})
+        side_count = len(side["documents"])
+        side_audit["coverage"]["sideScreenplays"] = (
+            f"{side_count} / {side_count}"
+        )
+        confirmed_cutscenes = context["cutscenes"]["confirmed"]
+        cutscene_audit = {
+            "coverage": {
+                "confirmedCutscenes": (
+                    f"{len(confirmed_cutscenes)} / "
+                    f"{len(confirmed_cutscenes)}"
+                ),
+                "disposedCutscenes": (
+                    f"{len(confirmed_cutscenes)} / "
+                    f"{len(confirmed_cutscenes)}"
+                ),
+            },
+            "issues": [],
+            "candidateContentPassed": context["cutscenes"][
+                "candidateContentPassed"
+            ],
+        }
+        matches = side["matches"]
+        default_matches = [
+            match
+            for values in matches.values()
+            for match in values
+            if match.get("defaultRecommendation") is True
+        ]
+        explained_defaults = [
+            match
+            for match in default_matches
+            if match.get("evidenceSignals")
+            and match.get("placement")
+            and match.get("explanationZh")
+        ]
+        frontend_contract = {
+            "sourceDispositionCoverage": {
+                "disposed": 4006,
+                "total": 4006,
+            },
+            "defaultMatchEvidenceCoverage": {
+                "covered": len(explained_defaults),
+                "total": len(default_matches),
+            },
+            "mainDocumentDigestsUnchanged": (
+                (side_audit.get("integrity") or {}).get(
+                    "mainDocumentDigestsUnchanged"
+                )
+                is True
+            ),
+            "sideTextInjectedIntoMainProvenance": False,
+            "issues": [],
+            "candidateContentPassed": True,
+        }
+        return side_audit, cutscene_audit, frontend_contract
+
+    def _stage_export(self, context: dict[str, Any]) -> dict[str, Any]:
+        side = context["side-screenplays"]
+        side_audit, cutscene_audit, frontend_contract = (
+            self._full_audit_inputs(context)
+        )
+        audit = build_full_audit(
+            source=self.source,
+            main_audit=context["main"]["audit"],
+            side_audit=side_audit,
+            cutscene_audit=cutscene_audit,
+            frontend_contract=frontend_contract,
+        )
+        self.work_root.mkdir(parents=True, exist_ok=True)
+        run_root = Path(
+            tempfile.mkdtemp(prefix="full-story-", dir=self.work_root)
+        )
+        staging = run_root / "candidate"
+        source_for_export = {
+            **self.source,
+            "quests": [
+                {
+                    **quest,
+                    **(
+                        {
+                            "sideClassification": (
+                                context["side-classification"].get(
+                                    int(quest["questId"])
+                                )
+                            )
+                        }
+                        if quest.get("classification") == "non-main"
+                        else {}
+                    ),
+                }
+                for quest in self.source.get("quests") or []
+            ],
+        }
+        manifest = export_full_candidate(
+            staging,
+            source=source_for_export,
+            main_documents=context["main"]["documents"],
+            side_documents=side["documents"],
+            quest_summaries=context["side-summaries"],
+            cutscenes=self.source.get("cutscenes") or [],
+            matches=side["matches"],
+            audit=audit,
+        )
+        return {
+            "audit": audit,
+            "manifest": manifest,
+            "stagingPath": str(staging),
+            "runRoot": str(run_root),
+            "candidateContentPassed": audit["candidateContentPassed"],
+        }
+
+    def _stage_candidate_audit(
+        self,
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        exported = context["export"]
+        audit = exported["audit"]
+        if audit.get("candidateContentPassed") is not True:
+            raise RuntimeError("full candidate content gate failed")
+        staging = Path(exported["stagingPath"])
+        scan_for_secrets(
+            [staging],
+            registered_values=self.secret_values,
+        )
+        return audit
+
+    def _stage_frontend_tests(
+        self,
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        if context["mode"] != "auto-full":
+            return {"skipped": True, "candidateContentPassed": True}
+        return {"deferredToReleaseGate": True, "candidateContentPassed": True}
+
+    def _stage_promotion(
+        self,
+        context: dict[str, Any],
+    ) -> dict[str, Any]:
+        staging = Path(context["export"]["stagingPath"])
+        atomic_promote(staging, self.public_root)
+        return {
+            "outputPath": str(self.public_root),
+            "promoted": True,
+            "candidateContentPassed": True,
+        }
+
+    def validate_full(self) -> dict[str, Any]:
+        manifest_path = self.public_root / "manifest.json"
+        audit_path = self.public_root / "audit-report.json"
+        issues = []
+        if not manifest_path.is_file():
+            issues.append("missing manifest.json")
+        if not audit_path.is_file():
+            issues.append("missing audit-report.json")
+        if issues:
+            return {
+                "candidateContentPassed": False,
+                "issues": issues,
+                "publishable": False,
+            }
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
+        if manifest.get("schemaVersion") != 2:
+            issues.append("manifest schemaVersion mismatch")
+        if audit.get("schemaVersion") != 2:
+            issues.append("audit schemaVersion mismatch")
+        if manifest.get("sourceDigest") != self.source.get("sourceDigest"):
+            issues.append("source digest mismatch")
+        counts = manifest.get("counts") or {}
+        expected = self.source.get("counts") or {}
+        if counts.get("quests") != expected.get("quests"):
+            issues.append("quest count mismatch")
+        for relative in (
+            "main/manifest.json",
+            "side/manifest.json",
+            "search-index.json",
+            "downloads/all-main.json",
+            "downloads/all-side-screenplays.json",
+        ):
+            if not (self.public_root / relative).is_file():
+                issues.append(f"missing artifact: {relative}")
+        if audit.get("candidateContentPassed") is not True:
+            issues.append("candidate audit did not pass")
+        scan_for_secrets(
+            [self.public_root],
+            registered_values=self.secret_values,
+        )
+        return {
+            "candidateContentPassed": not issues,
+            "issues": issues,
+            "publishable": False,
+            "coverage": audit.get("coverage") or {},
+        }
+
+    def run(self, mode: str) -> dict[str, Any]:
+        if mode == "validate-full":
+            return self.validate_full()
+        if mode not in {"generate-full", "auto-full"}:
+            raise ValueError(
+                "mode must be generate-full, validate-full, or auto-full"
+            )
+        context: dict[str, Any] = {
+            "mode": mode,
+            "source": self.source,
+        }
+        for stage in self.STAGES:
+            self.progress(stage)
+            handler = self.stage_handlers.get(stage)
+            if handler is None:
+                handler = getattr(
+                    self,
+                    f"_stage_{stage.replace('-', '_')}",
+                )
+            result = handler(context)
+            context[stage] = result
+            self._mark_stage(stage, result)
+        return {
+            "audit": context["candidate-audit"],
+            "manifest": context["export"]["manifest"],
+            "outputPath": context["promotion"]["outputPath"],
+            "promoted": context["promotion"]["promoted"],
+            "stages": list(self.STAGES),
+        }

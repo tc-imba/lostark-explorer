@@ -850,6 +850,9 @@ def _public_full_quest(
             if summary is not None
             else None
         ),
+        "classificationDetail": _public_nested_projection(
+            quest.get("sideClassification")
+        ),
         "sideStoryIds": side_story_ids,
         "evidence": [
             _public_evidence(item)

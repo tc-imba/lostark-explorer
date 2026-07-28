@@ -14,7 +14,7 @@ from .corpus import (
     load_compact_aid,
     load_enriched_source,
 )
-from .pipeline import StoryPipeline
+from .pipeline import FullStoryPipeline, StoryPipeline
 from .prompts import (
     build_editorial_prompt,
     editorial_source_digest,
@@ -71,12 +71,22 @@ def _parser() -> argparse.ArgumentParser:
             "validate-main",
             "generate-side",
             "validate-side",
+            "source",
+            "generate-full",
+            "validate-full",
+            "auto-full",
         ),
     )
     parser.add_argument("--input", type=Path, default=DEFAULT_CANONICAL)
     parser.add_argument("--compact-aid", type=Path, default=DEFAULT_COMPACT)
     parser.add_argument(
         "--source",
+        type=Path,
+        default=Path(".story-work/story-sources.json"),
+    )
+    parser.add_argument("--efgame", type=Path)
+    parser.add_argument(
+        "--source-output",
         type=Path,
         default=Path(".story-work/story-sources.json"),
     )
@@ -103,6 +113,74 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.mode == "source":
+        if args.efgame is None:
+            raise RuntimeError("source mode requires --efgame")
+        from scripts.story_data.enrich_story_sources import (
+            enrich_story_sources,
+        )
+
+        result = enrich_story_sources(
+            args.input,
+            args.efgame,
+            args.source_output,
+        )
+        counts = result.get("counts") or {}
+        print(
+            "enriched story source; "
+            f"quests={counts.get('quests', 0)}/4006"
+        )
+        return 0
+
+    full_mode = args.mode in {
+        "generate-full",
+        "validate-full",
+        "auto-full",
+    }
+    if full_mode:
+        source_path = args.source
+        if args.mode != "validate-full" and args.efgame is not None:
+            from scripts.story_data.enrich_story_sources import (
+                enrich_story_sources,
+            )
+
+            source_path = args.source_output
+            enrich_story_sources(args.input, args.efgame, source_path)
+        source = load_enriched_source(source_path)
+        sensitive_values = ()
+        secret_values = ()
+        pipeline = FullStoryPipeline(
+            source=source,
+            cache=DigestCache(args.cache_dir),
+            work_root=args.work_dir,
+            public_root=args.output,
+            main_root=args.main_root,
+            sensitive_values=sensitive_values,
+            secret_values=secret_values,
+            no_cache=args.no_cache,
+            progress=lambda stage: print(f"[full] {stage}"),
+        )
+        result = pipeline.run(args.mode)
+        if args.mode == "validate-full":
+            print(
+                "validated full story corpus; "
+                f"candidate="
+                f"{str(result['candidateContentPassed']).lower()}"
+            )
+            return 0 if result["candidateContentPassed"] else 1
+        coverage = result["audit"]["coverage"]
+        print(
+            f"quests={coverage['quests']}; "
+            f"main={coverage['mainQuests']}; "
+            f"storylines={coverage['mainStorylines']}; "
+            f"nonMainClassified="
+            f"{coverage['classifiedNonMainQuests']}; "
+            f"candidate="
+            f"{str(result['audit']['candidateContentPassed']).lower()}; "
+            f"promoted={str(result['promoted']).lower()}"
+        )
+        return 0
+
     main_mode = args.mode in {"generate-main", "validate-main"}
     side_mode = args.mode in {"generate-side", "validate-side"}
     if main_mode:
