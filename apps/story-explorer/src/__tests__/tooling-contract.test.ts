@@ -108,4 +108,15 @@ describe("E2E command boundaries", () => {
     );
     expect(workflow).toContain("reuseExistingServer: false");
   });
+
+  it("keeps generated story artifacts byte-stable across Windows checkouts", () => {
+    const attributes = fs.readFileSync(
+      path.resolve(process.cwd(), "../../.gitattributes"),
+      "utf8",
+    );
+
+    expect(attributes).toContain(
+      "apps/story-explorer/public/story-data/** text eol=lf",
+    );
+  });
 });

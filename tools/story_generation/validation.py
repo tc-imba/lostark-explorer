@@ -174,8 +174,9 @@ def build_full_audit(
         assigned_pair is not None
         and assigned_pair[0] == assigned_pair[1]
         and assigned_pair == summarized_pair
-        and side_story_count == 1905
-        and screenplay_pair == (1905, 1905)
+        and isinstance(side_story_count, int)
+        and side_story_count > 0
+        and screenplay_pair == (side_story_count, side_story_count)
     )
     if not summaries_complete:
         issues.append(

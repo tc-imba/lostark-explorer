@@ -48,7 +48,9 @@ test("existing production side-story routes survive direct load and reload", asy
 
   expect(side.schemaVersion).toBe(2);
   expect(side.totals.classifiedNonMainQuests).toBe(3375);
-  expect(side.totals.narrativeQuestSummaries).toBe(3325);
+  expect(side.totals.narrativeQuestSummaries).toBe(
+    root.side.narrativeQuestCount,
+  );
   expect(side.stories).toHaveLength(root.side.storyCount);
 
   const sampleIndexes = [

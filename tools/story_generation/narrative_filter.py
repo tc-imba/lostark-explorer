@@ -16,7 +16,7 @@ Destination = Literal[
     "duplicate",
 ]
 
-NARRATIVE_FILTER_VERSION = "narrative-filter-v2"
+NARRATIVE_FILTER_VERSION = "narrative-filter-v5"
 
 GAMEPLAY_LINE_RULES = tuple(
     re.compile(pattern, re.IGNORECASE)
@@ -32,10 +32,28 @@ GAMEPLAY_LINE_RULES = tuple(
         r"按下?.{0,8}[A-Z0-9]+键",
         r"按下(?:数字键|按键|.{0,12}键|按钮|快速移动|连击技能|吟唱技能)",
         r"(?:再次|重新|连续|再)按(?:下)?.{0,12}(?:键|按钮)",
+        r"(?:保持|一直|长时间?)?按住.{0,16}(?:状态|技能键|引导键|按键)",
+        r"按住.{0,16}(?:技能|引导)",
+        r"光标所指方向",
+        r"鼠标.{0,16}(?:方向|位置|点击|按住)",
+        r"鼠标右击",
+        r"滚轮按钮",
         r"快捷键",
+        r"快捷栏",
         r"传送点",
+        r"瞬间移动至(?:目的地|该位置)",
         r"道具等级",
         r"打开(?:背包|任务窗口|地图)",
+        r"打开.{0,20}(?:菜单|窗口|界面|列表)",
+        r"(?:战斗技能|游乐园管理|角色信息|公会)窗口",
+        r"背包窗口",
+        r"宠物保管箱",
+        r"坐骑保管箱",
+        r"登记坐骑",
+        r"(?:底部|领地).{0,12}菜单",
+        r"管理模式",
+        r"调整.{0,12}画面位置",
+        r"输入游戏名称",
         r"申请加入.{0,8}公会",
         r"(?:搜索|查看).{0,8}公会(?:名字|信息|推荐|目录)",
         r"参加投票键",
@@ -43,11 +61,32 @@ GAMEPLAY_LINE_RULES = tuple(
         r"领取(?:奖励|任务)",
         r"使用.+技能",
         r"使用.+药水类物品",
+        r"(?:按下|点击).{0,12}(?:移动|特性|连击|吟唱|开关)技能",
+        r"特性技能",
+        r"装备箱子并佩戴装备",
         r"装备.+道具",
         r"达到\d+级",
         r"完成\d+次",
+        r"\[\s*完成\s*\]",
+        r"自动完成",
+        r"超出执行时间",
+        r"禁止前往其他地区",
+        r"好感度行为菜单",
+        r"请继续执行或完成任务",
+        r"(?:该|此)任务.{0,24}(?:无法|不能|完成|结束|期间)",
+        r"无法同时(?:执行|进行).{0,16}任务",
+        r"执行该任务期间",
         r"任务成功",
         r"任务失败",
+        r"任务完成",
+    )
+)
+
+RESULT_REFERENCE_RULES = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"^(?:与|向).{1,40}(?:交谈|对话|报告|汇报)[。！!]?$",
+        r"^(?:交给|告知).{1,40}[。！!]?$",
     )
 )
 
@@ -143,6 +182,13 @@ def classify_evidence(item: dict) -> EvidenceClassification:
             retained_text_zh=text,
             reason_zh="已确认过场对白按国服原文进入叙事候选。",
         )
+    if kind == "failure":
+        return EvidenceClassification(
+            destination="gameplay-only",
+            narrative_role=None,
+            retained_text_zh="",
+            reason_zh="任务失败条件不进入电影剧本。",
+        )
 
     retained, removed_count = _retained_lines(text)
     retained_text = "\n".join(retained)
@@ -167,6 +213,15 @@ def classify_evidence(item: dict) -> EvidenceClassification:
             narrative_role=None,
             retained_text_zh=retained_text,
             reason_zh="任务目标只作为剧情参考，不能直接改写为电影动作。",
+        )
+    if kind == "result" and any(
+        pattern.search(retained_text) for pattern in RESULT_REFERENCE_RULES
+    ):
+        return EvidenceClassification(
+            destination="reference-only",
+            narrative_role=None,
+            retained_text_zh="",
+            reason_zh="任务交付目标仅作为剧情参考，不直接进入电影剧本。",
         )
 
     role_by_kind = {

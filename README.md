@@ -197,91 +197,126 @@ export LOSTARK_GAME_ROOT="/path/to/Lost Ark"
 
 ## Story Explorer generation
 
-The Story Explorer generator consumes the full quest-export JSON produced by `quest-export`.
-Pass that canonical source explicitly with `--input`; generated public assets are written under
-`apps/story-explorer/public/story-data/`.
+The schema-v2 Story Explorer exports the complete cinematic corpus:
 
-Build the private schema-v2 cinematic source before generating the movie screenplays:
+- 4,006 classified quests.
+- 631 main quests across 22 naturally ordered main movie screenplays.
+- 3,375 non-main quests, including 3,178 cited narrative summaries.
+- 1,775 side-story movie screenplays.
+- 1,034 cutscene shards, including all 415 confirmed cutscenes and 2,698
+  non-empty Chinese dialogue entries.
+- 39,342 explainable side-to-main matches. Only confirmed/high matches are
+  shown as default supplemental suggestions.
 
-```powershell
-py -3 -m scripts.story_data.enrich_story_sources `
-  --input C:\Users\ADMIN\AppData\Local\Temp\claude-agent-tmp\lostark-quests-verified.json `
-  --efgame D:\lostark-extracted\EFGame `
-  --output .story-work\story-sources.json
-```
+The screenplay content removes gameplay instructions. Quest, cutscene, and
+supplement records remain available as references in the right-side panel.
+Every shot includes source provenance and character analysis; public Chinese
+names come from the CN character catalog.
 
-The enrichment command validates and atomically replaces the output. It combines all 4,006
-quests with typed LOA relationships, read-only story tables, confirmed Trigger/SceneReplay
-evidence, `cin.*` Chinese cutscene dialogue, and the CN-authoritative character catalog.
-`.story-work/story-sources.json` is private source material and must never be copied into
-`apps/story-explorer/public/`, a frontend bundle, or release artifacts.
-
-Explicit API mode requires both `API_URL` and an auth file whose `KEY` value is used only in
-memory:
-
-```json
-{
-  "KEY": "<local-proxy-key>"
-}
-```
-
-```powershell
-$env:API_URL = "http://127.0.0.1:8080/v1"
-npm run story:auto -- `
-  --input D:\story-source\quests.json `
-  --auth-file C:\Users\you\.config\lostark-story\auth.json
-```
-
-`story:auto` uses the final CLI contract directly: it runs the complete local generation and
-verification pipeline itself. It does not accept trusted result files or any other way to inject
-pre-claimed test, build, scan, or digest results.
-
-If neither `API_URL` nor `--auth-file` is supplied, the generator safely falls back to the
-active Codex provider configuration and its `OPENAI_API_KEY`. It does not modify Codex config or
-persist the resolved credential. Supplying only half of the explicit pair fails closed instead
-of mixing credential sources.
-
-Loopback endpoints may use HTTP. A non-loopback proxy must use HTTPS and requires an explicit,
-per-run opt-in:
-
-```powershell
-npm run story:auto -- `
-  --input D:\story-source\quests.json `
-  --allow-remote-proxy
-```
-
-The narrower commands are available for pilot-first generation, full generation, and
-credential-free validation:
-
-```powershell
-npm run story:pilot -- --input D:\story-source\quests.json
-npm run story:generate -- --input D:\story-source\quests.json
-npm run story:validate -- --input D:\story-source\quests.json
-```
-
-Install the pinned frontend dependencies, validate, and preview the static site locally:
+Install the pinned frontend dependencies once:
 
 ```powershell
 npm --prefix apps/story-explorer ci
-npm run story:validate -- --input D:\story-source\quests.json
+```
+
+Run the complete source, generation, validation, build, production E2E,
+secret-scan, digest, attestation, and atomic-publication pipeline:
+
+```powershell
+npm run story:auto-full -- `
+  --input C:\Users\ADMIN\AppData\Local\Temp\claude-agent-tmp\lostark-quests-verified.json `
+  --efgame D:\lostark-extracted\EFGame `
+  --output apps\story-explorer\public\story-data `
+  --work-dir .story-work `
+  --cache-dir .story-cache
+```
+
+This command enriches the private source as
+`.story-work\story-sources.json`, generates the complete candidate, mounts it
+for frontend verification, and atomically promotes both
+`apps\story-explorer\public\story-data` and
+`apps\story-explorer\dist` only after every gate passes. A failed gate leaves
+the previous public and production trees unchanged.
+
+Successful output ends with:
+
+```text
+quests=4006 / 4006; main=631 / 631; storylines=22 / 22; nonMainClassified=3375 / 3375; candidate=true; promoted=true
+```
+
+### Resume and targeted invalidation
+
+Rerun the identical `story:auto-full` command after an interruption. Validated
+source, main, summary, screenplay, and match cache entries are reused; private
+work files are never promoted.
+
+To regenerate only main storyline 1 while reusing every unrelated cache:
+
+```powershell
+npm run story:auto-full -- `
+  --input C:\Users\ADMIN\AppData\Local\Temp\claude-agent-tmp\lostark-quests-verified.json `
+  --efgame D:\lostark-extracted\EFGame `
+  --output apps\story-explorer\public\story-data `
+  --work-dir .story-work `
+  --cache-dir .story-cache `
+  --invalidate main:1
+```
+
+To regenerate a side quest summary, its side screenplay, and its main-story
+matching together:
+
+```powershell
+npm run story:auto-full -- `
+  --input C:\Users\ADMIN\AppData\Local\Temp\claude-agent-tmp\lostark-quests-verified.json `
+  --efgame D:\lostark-extracted\EFGame `
+  --output apps\story-explorer\public\story-data `
+  --work-dir .story-work `
+  --cache-dir .story-cache `
+  --invalidate side-quest:105103 `
+  --invalidate side-story:S105103 `
+  --invalidate side-match:S105103
+```
+
+Supported full-pipeline invalidation prefixes are:
+
+- `main:<storyline-id>`
+- `side-quest:<quest-id>`
+- `side-story:<side-story-id>`
+- `side-match:<side-story-id>`
+
+Use `--no-cache` only when intentionally rebuilding every generated item.
+
+### Validation and local preview
+
+Validate existing schema-v2 artifacts without regeneration:
+
+```powershell
+npm run story:validate-full -- `
+  --source .story-work\story-sources.json `
+  --output apps\story-explorer\public\story-data
+```
+
+Build, run production-artifact E2E, and preview locally:
+
+```powershell
 npm --prefix apps/story-explorer test -- --run
+npm --prefix apps/story-explorer run typecheck
 npm --prefix apps/story-explorer run build
 npm --prefix apps/story-explorer run test:e2e
 npm --prefix apps/story-explorer run preview
 ```
 
-The production `test:e2e` command refuses fixture output and runs against the existing `dist/`
-generated by `npm run build`. The separate `test:e2e:fixtures:*` commands are only for isolated
-frontend fixtures and are never release gates. For local root preview, leave
-`STORY_EXPLORER_BASE` unset as shown above. GitHub Pages validates the real committed 631-quest /
-22-storyline / 17,397-evidence public candidate, removes any prior release attestation, builds
-once with the repository base path, and runs candidate-compatible browser tests at that project
-base against the exact production output. Only after candidate validation, tests, build, E2E,
-the full secret scan, and digest verification pass does CI create and insert a matching
-`publishable: true` attestation for deployment.
+Production `test:e2e` refuses fixture output and validates schema version 2,
+the exact 4,006/631/22/3,375 snapshot, every narrative summary, every side
+screenplay path, and evidence for every default supplement recommendation.
+The separate `test:e2e:fixtures:*` commands are only isolated frontend tests.
 
-Credential files, `.story-cache/`, `.story-work/`, raw responses, and local run reports are
-private and ignored. Never place them under `apps/story-explorer/public/` or `dist/`. Public
-generated story JSON/Markdown, manifests, audits, and release attestations remain versionable.
-The browser and GitHub Pages workflow validate and publish static artifacts only; they receive
-no model credentials and make no model calls.
+GitHub Pages removes any committed release attestation before candidate
+checks, builds once with the repository project base, runs production E2E
+against those exact bytes, and creates a new schema-v2
+`publishable: true` attestation only after all measured gates pass.
+
+`.story-work/`, `.story-cache/`, raw source exports, credentials, raw
+responses, and local run reports are private. Never place them under
+`apps/story-explorer/public/` or `dist/`. Public JSON/Markdown, manifests,
+audits, and release attestations contain public projections only.

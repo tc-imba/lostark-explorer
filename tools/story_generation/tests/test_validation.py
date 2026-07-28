@@ -435,6 +435,22 @@ class FullAuditTests(unittest.TestCase):
         self.assertTrue(report["candidateContentPassed"])
         self.assertFalse(report["publishable"])
 
+    def test_accepts_changed_narrative_counts_when_coverage_is_complete(self):
+        def mutate(_, __, side_audit, *___):
+            side_audit["coverage"].update(
+                {
+                    "summarizedNarrativeQuests": "3242 / 3242",
+                    "assignedNarrativeQuests": "3242 / 3242",
+                    "sideStories": 1840,
+                    "sideScreenplays": "1840 / 1840",
+                }
+            )
+
+        report = self.build(mutate)
+
+        self.assertEqual([], report["issues"])
+        self.assertTrue(report["candidateContentPassed"])
+
     def test_unclassified_quest_is_blocking(self):
         def mutate(source, *_):
             source["quests"][-1].pop("classification")

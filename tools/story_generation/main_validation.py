@@ -2,24 +2,12 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from tools.story_generation.corpus import storyline_sort_key
 from tools.story_generation.main_contracts import validate_main_document
-
-
-_GAMEPLAY_PATTERNS = tuple(
-    re.compile(pattern, re.IGNORECASE)
-    for pattern in (
-        r"点击.+按钮",
-        r"传送点",
-        r"按下?.{0,8}[A-Z0-9]+键",
-        r"快捷键",
-        r"道具等级",
-        r"打开背包",
-        r"领取奖励",
-    )
+from tools.story_generation.narrative_filter import (
+    contains_gameplay_instruction,
 )
 
 
@@ -73,7 +61,7 @@ def validate_main_story(
             shot_id = str(shot.get("shotId") or "")
             for block in shot.get("blocks") or []:
                 text = str(block.get("textZh") or "")
-                if any(pattern.search(text) for pattern in _GAMEPLAY_PATTERNS):
+                if contains_gameplay_instruction(text):
                     issues.append(
                         _issue(
                             "gameplay-in-screenplay",

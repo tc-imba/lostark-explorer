@@ -146,7 +146,7 @@ class MainValidationTests(unittest.TestCase):
         gameplay = main_document_fixture()
         gameplay["scenes"][0]["shots"][0]["blocks"][0][
             "textZh"
-        ] = "点击按钮后使用传送点。"
+        ] = "保持按住状态，可继续向光标所指方向移动。"
         unconfirmed = copy.deepcopy(main_document_fixture())
         bad_name = copy.deepcopy(main_document_fixture())
         bad_name["scenes"][0]["shots"][0]["characters"][0][

@@ -77,6 +77,73 @@ class NarrativeFilterTests(unittest.TestCase):
                 self.assertEqual("gameplay-only", result.destination)
                 self.assertEqual("", result.retained_text_zh)
 
+    def test_real_exported_tutorial_and_system_rows_are_gameplay_only(self):
+        for kind, text in (
+            ("dialogue", "你可以打开坐骑保管箱，选择心仪的马匹。"),
+            ("visual", "保持按住状态，可继续向光标所指方向移动。"),
+            ("result", "[完成]任务完成"),
+            ("failure", "超出执行时间"),
+            (
+                "summary",
+                "该人物不在场时，无法使用好感度行为菜单。",
+            ),
+            (
+                "dialogue",
+                "特性技能是指具有不同职业个性的特殊技能。",
+            ),
+            (
+                "dialogue",
+                "打开底部菜单里的艾芙娜委托，就可以查看委托列表。",
+            ),
+            ("dialogue", "请打开世界地图窗口，点击"),
+            ("dialogue", "可以瞬间移动至目的地。"),
+            ("dialogue", "是否打开战斗技能窗口，查看技能？"),
+            (
+                "summary",
+                "按住引导技能会出现能量条，且到达完美区域时要放手。",
+            ),
+            ("dialogue", "按住滚轮按钮移动鼠标的话，可以调整画面位置。"),
+            ("visual", "[01]打开游乐园管理窗口"),
+            ("visual", "请在领地菜单中选择游乐园。"),
+            ("dialogue", "必须时刻关注战斗技能窗口，精心管理技能。"),
+            (
+                "dialogue",
+                "通过游乐园管理窗口，可以设置允许其他冒险家进入。",
+            ),
+            ("dialogue", "背包中的宝石，鼠标右击就可以佩戴。"),
+            ("dialogue", "打开上下文菜单，点击佩戴。"),
+            ("dialogue", "把宝石放入角色信息窗口的宝石栏。"),
+            ("dialogue", "添加在宠物保管箱的宠物随时可以召唤。"),
+        ):
+            with self.subTest(kind=kind, text=text):
+                result = classify_evidence(evidence(kind, text))
+                self.assertEqual("gameplay-only", result.destination)
+                self.assertEqual("", result.retained_text_zh)
+
+    def test_mixed_exported_rows_keep_only_cinematic_lines(self):
+        result = classify_evidence(
+            evidence(
+                "dialogue",
+                "你好，冒险家。\n"
+                "骑着马按下可以施放移动技能，千万记住了。\n"
+                "来挑选一匹满意的马吧。",
+            )
+        )
+
+        self.assertEqual("narrative", result.destination)
+        self.assertEqual(
+            "你好，冒险家。\n来挑选一匹满意的马吧。",
+            result.retained_text_zh,
+        )
+
+    def test_quest_completion_targets_remain_reference_only(self):
+        result = classify_evidence(
+            evidence("result", "与管理员契塔塔交谈")
+        )
+
+        self.assertEqual("reference-only", result.destination)
+        self.assertEqual("", result.retained_text_zh)
+
     def test_physical_button_and_device_actions_remain_narrative(self):
         for text in (
             "居民按下人造物核心的特定部分，核心随即掉了下来。",

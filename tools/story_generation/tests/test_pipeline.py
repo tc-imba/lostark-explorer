@@ -2373,6 +2373,28 @@ class PipelineTests(unittest.TestCase):
                 )
             )
 
+    def test_main_cache_key_binds_narrative_filter_version(self):
+        corpus = synthetic_main_corpus()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pipeline = StoryPipeline(
+                corpus=corpus,
+                metadata_generator=RecordingGenerator(),
+                cache=DigestCache(root / "cache"),
+                work_root=root / "work",
+                public_root=root / "main-candidate",
+            )
+            baseline = pipeline.cache_key_for_main_storyline("1")
+
+            with mock.patch.object(
+                pipeline_module,
+                "NARRATIVE_FILTER_VERSION",
+                "narrative-filter-future",
+            ):
+                changed = pipeline.cache_key_for_main_storyline("1")
+
+            self.assertNotEqual(baseline, changed)
+
     def test_side_pipeline_keeps_all_default_matches_and_bounds_thematic_references(self):
         matches = [
             {

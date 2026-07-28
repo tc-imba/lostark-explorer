@@ -452,6 +452,7 @@ class StoryPipeline:
                 "promptVersion": MAIN_PROMPT_VERSION,
                 "policyVersion": MAIN_POLICY_VERSION,
                 "assemblyVersion": MAIN_ASSEMBLY_VERSION,
+                "narrativeFilterVersion": NARRATIVE_FILTER_VERSION,
                 "model": self.model,
             },
         )

@@ -136,6 +136,15 @@ if (manifest) {
 
   const main = isObject(manifest.main) ? manifest.main : {};
   const side = isObject(manifest.side) ? manifest.side : {};
+  const narrativeQuestCount = side.narrativeQuestCount;
+  if (
+    !Number.isInteger(narrativeQuestCount) ||
+    narrativeQuestCount <= 0
+  ) {
+    errors.push(
+      "manifest side.narrativeQuestCount must be a positive integer",
+    );
+  }
   requireExact(main.questCount, 631, "manifest main.questCount");
   requireExact(
     main.storylineCount,
@@ -148,9 +157,14 @@ if (manifest) {
     "manifest side.classifiedNonMainQuestCount",
   );
   requireExact(
-    side.narrativeQuestCount,
-    3325,
-    "manifest side.narrativeQuestCount",
+    counts.narrativeSideQuests,
+    narrativeQuestCount,
+    "manifest narrative side quest counts",
+  );
+  requireExact(
+    counts.sideStories,
+    side.storyCount,
+    "manifest side story counts",
   );
 
   const artifacts = isObject(manifest.artifacts)
@@ -341,7 +355,7 @@ if (manifest) {
     );
     requireExact(
       sideManifest.totals?.narrativeQuestSummaries,
-      3325,
+      narrativeQuestCount,
       "side manifest totals.narrativeQuestSummaries",
     );
     requireExact(
@@ -420,8 +434,10 @@ if (manifest) {
   const summaryEntries = Array.isArray(summaries?.summaries)
     ? summaries.summaries
     : [];
-  if (summaryEntries.length !== 3325) {
-    errors.push("narrative side summaries must cover 3325 quests");
+  if (summaryEntries.length !== narrativeQuestCount) {
+    errors.push(
+      `narrative side summaries must cover ${narrativeQuestCount} quests`,
+    );
   }
   const summarizedQuestIds = new Set();
   for (const summary of summaryEntries) {

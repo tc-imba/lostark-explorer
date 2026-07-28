@@ -30,6 +30,7 @@ function readJson(root: string, relativePath: string) {
 function createBuild(options?: {
   sourceDigest?: string;
   fixtureMarker?: boolean;
+  narrativeQuestCount?: number;
 }) {
   const root = fs.mkdtempSync(
     path.join(os.tmpdir(), "story-explorer-preflight-"),
@@ -180,6 +181,7 @@ function createBuild(options?: {
   const sourceDigest =
     options?.sourceDigest ??
     "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  const narrativeQuestCount = options?.narrativeQuestCount ?? 3325;
   writeJson(root, "main/manifest.json", {
     schemaVersion: 2,
     sourceDigest,
@@ -194,7 +196,7 @@ function createBuild(options?: {
     sourceDigest,
     totals: {
       classifiedNonMainQuests: 3375,
-      narrativeQuestSummaries: 3325,
+      narrativeQuestSummaries: narrativeQuestCount,
       sideStories: sideEntries.length,
       matches: 1,
     },
@@ -202,7 +204,7 @@ function createBuild(options?: {
   });
   writeJson(root, "downloads/all-side-summaries.json", {
     schemaVersion: 2,
-    summaries: Array.from({ length: 3325 }, (_, index) => ({
+    summaries: Array.from({ length: narrativeQuestCount }, (_, index) => ({
       questId: 632 + index,
       shortSummaryZh: `叙事支线 ${632 + index} 的摘要。`,
     })),
@@ -240,7 +242,7 @@ function createBuild(options?: {
       mainQuests: 631,
       mainStorylines: 22,
       nonMainQuests: 3375,
-      narrativeSideQuests: 3325,
+      narrativeSideQuests: narrativeQuestCount,
       sideStories: sideEntries.length,
       matches: 1,
     },
@@ -252,7 +254,7 @@ function createBuild(options?: {
     side: {
       manifestPath: "side/manifest.json",
       classifiedNonMainQuestCount: 3375,
-      narrativeQuestCount: 3325,
+      narrativeQuestCount,
       storyCount: sideEntries.length,
     },
     artifacts: {
@@ -291,6 +293,16 @@ afterEach(() => {
 describe("real-artifact E2E preflight", () => {
   it("accepts a complete schema-v2 candidate corpus", () => {
     const result = runPreflight(createBuild(), "--require-candidate");
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe("");
+  });
+
+  it("accepts a complete corpus after narrative classification count changes", () => {
+    const result = runPreflight(
+      createBuild({ narrativeQuestCount: 3242 }),
+      "--require-candidate",
+    );
 
     expect(result.status).toBe(0);
     expect(result.stderr).toBe("");

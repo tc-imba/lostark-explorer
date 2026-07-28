@@ -94,6 +94,37 @@ class SideClassificationTests(unittest.TestCase):
         self.assertEqual("gameplay-guide", result.category)
         self.assertFalse(result.narrative)
 
+    def test_explicit_guide_title_stays_non_narrative_despite_lore_flavor(self):
+        result = classify_side_quest(
+            side_quest_fixture(
+                title="[指引]加入公会，一同冒险！",
+                summary="冒险家公会起初只是培养冒险家的小团体。",
+                dialogue=["加入公会后可以领取活动奖励。"],
+            )
+        )
+
+        self.assertEqual("gameplay-guide", result.category)
+        self.assertFalse(result.narrative)
+
+    def test_class_mechanics_tutorial_title_is_gameplay_guide(self):
+        for title in (
+            "特性：狂战士",
+            "快速移动！移动技能",
+            "对准完美区域吧！引导技能",
+            "修行者之路：特性",
+        ):
+            with self.subTest(title=title):
+                result = classify_side_quest(
+                    side_quest_fixture(
+                        title=title,
+                        summary="狂战士会在攻击时积蓄愤怒能量。",
+                        dialogue=["力量正在你的身体里涌动。"],
+                    )
+                )
+
+                self.assertEqual("gameplay-guide", result.category)
+                self.assertFalse(result.narrative)
+
     def test_specialized_narrative_categories_use_structural_attributes(self):
         cases = (
             (

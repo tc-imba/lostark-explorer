@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,6 +36,26 @@ _KIND_MAP = {
     "failure": "failure",
     "other": "other",
 }
+
+_GAMEPLAY_GUIDE_TITLE = re.compile(
+    r"^\s*(?:"
+    r"\[\s*指引\s*\]|"
+    r"【\s*指引\s*】|"
+    r"特性\s*[:：]|"
+    r"修行者之路\s*[:：]\s*特性|"
+    r"一直按到底吧|"
+    r"一直按住吧|"
+    r"连击动作\s*[！!：:]|"
+    r"开关技能|"
+    r"吟唱技能|"
+    r".*(?:"
+    r"移动技能|起身技能|异常状态|瘫痪|战斗道具|蓄力|"
+    r"引导技能|连击技能|连锁技能|开关技能|吟唱|叠加|"
+    r"觉醒技能|打断怪物|头部攻击|身后攻击|反攻|"
+    r"部位破坏|即时防御"
+    r")\s*$"
+    r")"
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +186,8 @@ def classify_side_quest(
     title = _title(quest)
     title_folded = title.casefold()
     alternate = bool(quest.get("alternateGroupIds"))
-    narrative = bool(narrative_ids)
+    explicit_gameplay_guide = bool(_GAMEPLAY_GUIDE_TITLE.search(title))
+    narrative = bool(narrative_ids) and not explicit_gameplay_guide
 
     if not evidence:
         category = "unresolved"
@@ -175,6 +197,10 @@ def classify_side_quest(
         category = "alternate"
         confidence = 0.95
         reason = "任务属于显式职业、选择或版本替代组。"
+    elif explicit_gameplay_guide:
+        category = "gameplay-guide"
+        confidence = 0.98
+        reason = "任务标题明确标识为玩法指引或职业机制教学。"
     elif narrative:
         if class_keys:
             category = "narrative-class"
