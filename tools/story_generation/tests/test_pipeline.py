@@ -837,6 +837,26 @@ class FullReleaseTests(unittest.TestCase):
             )
             self.assertTrue(promoted["promoted"])
 
+    def test_release_validates_schema_v2_attestation_before_promotion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pipeline, context, _, _ = self.release_fixture(root)
+            frontend = pipeline._stage_frontend_tests(context)
+            context["frontend-tests"] = frontend
+
+            with mock.patch.object(
+                pipeline_module,
+                "validate_release_attestation",
+                wraps=pipeline_module.validate_release_attestation,
+            ) as validator:
+                pipeline._stage_promotion(context)
+
+            validator.assert_called_once()
+            self.assertEqual(
+                2,
+                validator.call_args.kwargs["expected_schema_version"],
+            )
+
     def test_failing_e2e_leaves_old_public_and_dist_byte_identical(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -3472,10 +3492,10 @@ class WorkflowTests(unittest.TestCase):
         )
         self.assertLess(
             workflow.index("- name: Stage isolated non-publishable candidate"),
-            workflow.index("- name: Validate the complete 631-quest candidate"),
+            workflow.index("- name: Validate the complete schema-v2 corpus"),
         )
         self.assertLess(
-            workflow.index("- name: Validate the complete 631-quest candidate"),
+            workflow.index("- name: Validate the complete schema-v2 corpus"),
             workflow.index("- name: Build the production site once"),
         )
 

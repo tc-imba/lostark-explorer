@@ -5,7 +5,11 @@ from tools.story_generation.screenplay import (
     build_storyline_document,
     reconcile_storyline_document,
 )
-from tools.story_generation.validation import build_full_audit, validate_storyline
+from tools.story_generation.validation import (
+    build_full_audit,
+    validate_release_attestation,
+    validate_storyline,
+)
 
 
 def quest(quest_id=1, groups=None):
@@ -486,6 +490,35 @@ class FullAuditTests(unittest.TestCase):
             "full-main-document-integrity",
             {issue["code"] for issue in report["issues"]},
         )
+
+
+class ReleaseAttestationValidationTests(unittest.TestCase):
+    def test_accepts_schema_v2_when_full_release_requires_it(self):
+        attestation = {
+            "schemaVersion": 2,
+            "candidateArtifactDigest": "candidate",
+            "auditReportDigest": "audit",
+            "productionBuildDigest": "build",
+            "checks": {
+                "candidateContentGate": True,
+                "unitTests": True,
+                "componentTests": True,
+                "endToEndTests": True,
+                "productionBuild": True,
+                "secretScan": True,
+            },
+            "publishable": True,
+        }
+
+        errors = validate_release_attestation(
+            attestation,
+            candidate_digest="candidate",
+            audit_digest="audit",
+            build_digest="build",
+            expected_schema_version=2,
+        )
+
+        self.assertEqual([], errors)
 
 
 if __name__ == "__main__":

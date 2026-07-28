@@ -3168,6 +3168,18 @@ class FullStoryPipeline:
             },
             "publishable": True,
         }
+        attestation_errors = validate_release_attestation(
+            attestation,
+            candidate_digest=frontend["candidateArtifactDigest"],
+            audit_digest=frontend["auditReportDigest"],
+            build_digest=frontend["productionBuildDigest"],
+            expected_schema_version=2,
+        )
+        if attestation_errors:
+            raise RuntimeError(
+                "full release attestation is invalid: "
+                + "; ".join(attestation_errors)
+            )
         attestation_bytes = canonical_json_bytes(attestation)
         (release_candidate / "release-attestation.json").write_bytes(
             attestation_bytes

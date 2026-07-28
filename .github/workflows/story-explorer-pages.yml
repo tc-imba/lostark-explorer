@@ -648,6 +648,10 @@ jobs:
           )
           staged_attestation_path.write_bytes(serialized_attestation)
 
+          if staged_manifest_path.read_bytes() != serialized_manifest:
+              raise SystemExit("staged manifest bytes changed")
+          if staged_attestation_path.read_bytes() != serialized_attestation:
+              raise SystemExit("staged attestation bytes changed")
           if candidate_tree_digest(staged_story_root) != candidate_digest:
               raise SystemExit("attestation changed the candidate digest")
           if file_digest(staged_story_root / "audit-report.json") != audit_digest:

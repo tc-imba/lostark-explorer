@@ -962,9 +962,10 @@ def validate_release_attestation(
     candidate_digest: str,
     audit_digest: str,
     build_digest: str,
+    expected_schema_version: int = SCHEMA_VERSION,
 ) -> list[str]:
     errors = []
-    if attestation.get("schemaVersion") != SCHEMA_VERSION:
+    if attestation.get("schemaVersion") != expected_schema_version:
         errors.append("schemaVersion mismatch")
     expected = {
         "candidateArtifactDigest": candidate_digest,
