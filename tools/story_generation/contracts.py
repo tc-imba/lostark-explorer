@@ -227,6 +227,51 @@ class MainStoryDocument(TypedDict):
     metrics: MainMetrics
 
 
+class SideStoryBranch(TypedDict):
+    kind: str
+    fromQuestIds: list[int]
+    toQuestIds: list[int]
+    relationshipType: str
+
+
+class SideStoryVariant(TypedDict):
+    classKey: str
+    questIds: list[int]
+    alternateGroupId: int
+
+
+class SideStoryDefinition(TypedDict):
+    sideStoryId: str
+    rootQuestIds: list[int]
+    orderedQuestIds: list[int]
+    branches: list[SideStoryBranch]
+    classVariants: list[SideStoryVariant]
+    orderingBasis: str
+    warnings: list[str]
+
+
+class SideAvailability(TypedDict):
+    classKeys: list[str]
+    repeatable: bool
+    historicalEvent: bool
+    warnings: list[str]
+
+
+class SideStoryDocument(TypedDict):
+    schemaVersion: Literal[2]
+    sideStory: SideStoryDefinition
+    availability: SideAvailability
+    titleZh: str
+    shortSummaryZh: str
+    fullSummaryZh: str
+    fullSummaryProvenance: list[MainSynopsisFact]
+    questIds: list[int]
+    cutsceneIds: list[str]
+    scenes: list[MainScene]
+    dispositions: list[MainDisposition]
+    metrics: MainMetrics
+
+
 class EvidenceItem(TypedDict):
     evidenceId: str
     questId: int

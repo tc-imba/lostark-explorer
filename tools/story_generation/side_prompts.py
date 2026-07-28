@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import asdict, is_dataclass
 from typing import Any
 
 from tools.story_generation.cache import digest_value
@@ -10,6 +11,7 @@ from tools.story_generation.side_classification import classify_side_quest
 
 
 SIDE_SUMMARY_PROMPT_VERSION = "side-summary-v1"
+SIDE_SCREENPLAY_PROMPT_VERSION = "side-screenplay-v1"
 
 
 def side_quest_source_digest(quest: dict[str, Any]) -> str:
@@ -187,3 +189,49 @@ def validate_side_quest_summary(
         ):
             errors.append(f"character {index}.rationaleZh must be non-empty")
     return errors
+
+
+def build_side_screenplay_prompt(
+    definition: Any,
+    quests: list[dict[str, Any]],
+    summaries: dict[int, dict[str, Any]],
+    cutscenes: list[dict[str, Any]],
+) -> str:
+    """Request assembly while preserving branches and availability."""
+    public_definition = (
+        asdict(definition) if is_dataclass(definition) else definition
+    )
+    payload = {
+        "promptVersion": SIDE_SCREENPLAY_PROMPT_VERSION,
+        "definition": public_definition,
+        "quests": quests,
+        "summaries": summaries,
+        "confirmedCutscenes": cutscenes,
+        "outputSchema": {
+            "titleZh": "string",
+            "synopsisFacts": [
+                {"textZh": "string", "evidenceIds": ["evidence-id"]}
+            ],
+            "scenes": [
+                {
+                    "sceneId": "scene-<sideStoryId>-<ordinal>",
+                    "headingZh": "string",
+                    "evidenceIds": ["evidence-id"],
+                    "shots": [
+                        {
+                            "shotId": "shot-<sideStoryId>-<ordinal>",
+                            "evidenceIds": ["evidence-id"],
+                            "characterProposals": [],
+                        }
+                    ],
+                }
+            ],
+        },
+    }
+    return (
+        "你是支线电影剧本装配编辑。只按证据组织场景和镜头。\n"
+        "不得把互斥分支压平成默认路径；职业、选择、活动限制必须保留。\n"
+        "任务目标和玩法说明不得直接进入正文，已确认过场对白不得改写"
+        "或重排。\n\n"
+        + json.dumps(payload, ensure_ascii=False, sort_keys=True)
+    )

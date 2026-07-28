@@ -131,6 +131,43 @@ class PublicContractTests(unittest.TestCase):
             }.issubset(contracts.MainStoryDocument.__required_keys__)
         )
 
+    def test_side_story_contracts_are_typed(self):
+        self.assertTrue(
+            {
+                "classKeys",
+                "repeatable",
+                "historicalEvent",
+                "warnings",
+            }.issubset(contracts.SideAvailability.__required_keys__)
+        )
+        self.assertTrue(
+            {
+                "sideStoryId",
+                "rootQuestIds",
+                "orderedQuestIds",
+                "branches",
+                "classVariants",
+                "orderingBasis",
+                "warnings",
+            }.issubset(contracts.SideStoryDefinition.__required_keys__)
+        )
+        self.assertTrue(
+            {
+                "schemaVersion",
+                "sideStory",
+                "availability",
+                "titleZh",
+                "shortSummaryZh",
+                "fullSummaryZh",
+                "fullSummaryProvenance",
+                "questIds",
+                "cutsceneIds",
+                "scenes",
+                "dispositions",
+                "metrics",
+            }.issubset(contracts.SideStoryDocument.__required_keys__)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
