@@ -77,6 +77,14 @@ class CorpusError(ValueError):
     """Raised when the canonical corpus violates a locked invariant."""
 
 
+def storyline_sort_key(storyline_id: str) -> tuple[int, ...]:
+    """Sort numeric storyline combinations by their integer components."""
+    parts = storyline_id.split("+")
+    if not parts or any(not part.isdigit() for part in parts):
+        raise CorpusError(f"invalid storyline ID: {storyline_id}")
+    return tuple(int(part) for part in parts)
+
+
 def clean_text(value: str) -> str:
     """Normalize game markup without adding narrative content."""
     if not value:
@@ -432,4 +440,124 @@ def build_corpus(
         "sourceSchemaVersion": document.get("schemaVersion"),
         "quests": normalized_quests,
         "storylines": ordered_storylines,
+    }
+
+
+def build_main_corpus(source: dict[str, Any]) -> dict[str, Any]:
+    """Build the naturally ordered cinematic-main corpus from schema v2."""
+    selected = [
+        quest
+        for quest in source.get("quests", [])
+        if quest.get("classification") == "main"
+        and quest.get("isMainStoryInferred") is True
+    ]
+    if len(selected) != EXPECTED_MAIN_QUESTS:
+        raise CorpusError(
+            f"expected {EXPECTED_MAIN_QUESTS} inferred-main quests, "
+            f"got {len(selected)}"
+        )
+    quest_ids = [quest.get("questId") for quest in selected]
+    if any(not isinstance(quest_id, int) for quest_id in quest_ids):
+        raise CorpusError("all cinematic main quest IDs must be integers")
+    if len(set(quest_ids)) != len(quest_ids):
+        raise CorpusError("cinematic main quest IDs must be unique")
+
+    grouped: dict[str, list[int]] = defaultdict(list)
+    groups_by_key: dict[str, list[int]] = {}
+    references: dict[int, list[int]] = {}
+    normalized_quests: list[dict[str, Any]] = []
+    for quest in selected:
+        quest_id = int(quest["questId"])
+        storyline_id, group_ids = _storyline_key(
+            quest.get("mainGroupIds") or []
+        )
+        grouped[storyline_id].append(quest_id)
+        groups_by_key[storyline_id] = group_ids
+        references[quest_id] = list(quest.get("referencedQuestIds") or [])
+        evidence = _evidence_units(quest, {})
+        title = next(
+            (
+                item["normalizedChinese"]
+                for item in evidence
+                if item["kind"] == "title"
+            ),
+            "",
+        )
+        normalized_quests.append(
+            {
+                "questId": quest_id,
+                "title": title,
+                "inferredMainStory": True,
+                "fullArcCombination": group_ids,
+                "referencedQuestIds": references[quest_id],
+                "relationships": list(quest.get("relationships") or []),
+                "zones": list(quest.get("zones") or []),
+                "cutsceneIds": list(quest.get("cutsceneIds") or []),
+                "cutsceneCandidateIds": list(
+                    quest.get("cutsceneCandidateIds") or []
+                ),
+                "characterIds": list(quest.get("characterIds") or []),
+                "evidence": evidence,
+            }
+        )
+
+    if len(grouped) != EXPECTED_STORYLINES:
+        raise CorpusError(
+            f"expected {EXPECTED_STORYLINES} storylines, got {len(grouped)}"
+        )
+    storylines: list[dict[str, Any]] = []
+    for storyline_id in sorted(grouped, key=storyline_sort_key):
+        ordered, basis, notes = _order_quests(
+            grouped[storyline_id],
+            references,
+        )
+        storylines.append(
+            {
+                "storylineId": storyline_id,
+                "groupIds": groups_by_key[storyline_id],
+                "slug": storyline_id.replace("+", "-"),
+                "displayTitle": f"故事线 {storyline_id}",
+                "questIds": ordered,
+                "orderBasis": basis,
+                "orderNotes": notes,
+            }
+        )
+
+    pilot = next(
+        item
+        for item in storylines
+        if item["storylineId"] == PILOT_STORYLINE_ID
+    )
+    if tuple(pilot["questIds"]) != PILOT_CHAIN:
+        raise CorpusError("pilot dependency chain does not match the verified chain")
+
+    quest_order = {
+        quest_id: (storyline_index, quest_index)
+        for storyline_index, storyline in enumerate(storylines)
+        for quest_index, quest_id in enumerate(storyline["questIds"])
+    }
+    normalized_quests.sort(key=lambda quest: quest_order[quest["questId"]])
+
+    confirmed_cutscene_ids = {
+        cutscene_id
+        for quest in normalized_quests
+        for cutscene_id in quest["cutsceneIds"]
+    }
+    cutscenes = [
+        cutscene
+        for cutscene in source.get("cutscenes", [])
+        if cutscene.get("cutsceneId") in confirmed_cutscene_ids
+        and cutscene.get("status") == "confirmed"
+    ]
+    if {item["cutsceneId"] for item in cutscenes} != confirmed_cutscene_ids:
+        raise CorpusError("every main cutscene ID must resolve to a confirmed source")
+
+    return {
+        "schemaVersion": 2,
+        "sourceSchemaVersion": source.get("schemaVersion"),
+        "sourceDigest": source.get("sourceDigest"),
+        "quests": normalized_quests,
+        "cutscenes": cutscenes,
+        "characters": list(source.get("characters") or []),
+        "storylines": storylines,
     }

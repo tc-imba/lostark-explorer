@@ -5,10 +5,12 @@ from pathlib import Path
 
 from tools.story_generation.corpus import (
     PILOT_CHAIN,
+    build_main_corpus,
     build_corpus,
     load_canonical,
     load_compact_aid,
     load_enriched_source,
+    storyline_sort_key,
 )
 
 
@@ -20,6 +22,7 @@ COMPACT = Path(
     r"C:\Users\ADMIN\AppData\Local\Temp\claude-agent-tmp"
     r"\lostark-story-main.zh.jsonl"
 )
+ENRICHED = Path(r".story-work\story-sources.json")
 
 
 class CorpusTests(unittest.TestCase):
@@ -225,6 +228,37 @@ class CorpusTests(unittest.TestCase):
 
         self.assertEqual(2, loaded["schemaVersion"])
         self.assertEqual("sha256:fixture", loaded["sourceDigest"])
+
+    def test_storyline_ids_use_integer_tuple_order(self):
+        ids = ["10", "4+19", "2", "1", "20", "19+20", "19", "4"]
+        self.assertEqual(
+            ["1", "2", "4", "4+19", "10", "19", "19+20", "20"],
+            sorted(ids, key=storyline_sort_key),
+        )
+
+    def test_main_corpus_reads_confirmed_cutscenes_from_enriched_source(self):
+        source = load_enriched_source(ENRICHED)
+        corpus = build_main_corpus(source)
+
+        q202001 = next(
+            quest for quest in corpus["quests"] if quest["questId"] == 202001
+        )
+        self.assertEqual(["C1000104"], q202001["cutsceneIds"])
+        self.assertEqual(631, len(corpus["quests"]))
+        self.assertEqual(22, len(corpus["storylines"]))
+        self.assertEqual(
+            sorted(
+                [
+                    storyline["storylineId"]
+                    for storyline in corpus["storylines"]
+                ],
+                key=storyline_sort_key,
+            ),
+            [
+                storyline["storylineId"]
+                for storyline in corpus["storylines"]
+            ],
+        )
 
 
 if __name__ == "__main__":
