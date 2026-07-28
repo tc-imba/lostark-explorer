@@ -16,20 +16,33 @@ Destination = Literal[
     "duplicate",
 ]
 
+NARRATIVE_FILTER_VERSION = "narrative-filter-v2"
+
 GAMEPLAY_LINE_RULES = tuple(
     re.compile(pattern, re.IGNORECASE)
     for pattern in (
         r"位置查看",
         r"点击.+按钮",
         r"点击.+后",
+        r"点击(?:可以)?打开.{0,12}(?:菜单|窗口|地图|界面|列表|标签|项目)",
+        r"(?:再次|重新|随便|集中|连续|现在|下面)?点击"
+        r"(?:一下|这里|.{0,12}(?:技能|按键|鼠标|位置|开关))",
+        r"(?:在)?地图(?:中|上).{0,16}点击",
+        r"(?:单击|双击).{0,12}(?:鼠标|按键|位置|这里)",
         r"按下?.{0,8}[A-Z0-9]+键",
+        r"按下(?:数字键|按键|.{0,12}键|按钮|快速移动|连击技能|吟唱技能)",
+        r"(?:再次|重新|连续|再)按(?:下)?.{0,12}(?:键|按钮)",
         r"快捷键",
         r"传送点",
         r"道具等级",
         r"打开(?:背包|任务窗口|地图)",
+        r"申请加入.{0,8}公会",
+        r"(?:搜索|查看).{0,8}公会(?:名字|信息|推荐|目录)",
+        r"参加投票键",
         r"任务背包",
         r"领取(?:奖励|任务)",
         r"使用.+技能",
+        r"使用.+药水类物品",
         r"装备.+道具",
         r"达到\d+级",
         r"完成\d+次",
@@ -79,6 +92,14 @@ def _source_text(item: dict) -> str:
 
 def _is_gameplay_line(line: str) -> bool:
     return any(pattern.search(line) for pattern in GAMEPLAY_LINE_RULES)
+
+
+def contains_gameplay_instruction(text: str) -> bool:
+    return any(
+        _is_gameplay_line(line.strip())
+        for line in clean_text(text).splitlines()
+        if line.strip()
+    )
 
 
 def _retained_lines(text: str) -> tuple[list[str], int]:

@@ -41,7 +41,10 @@ from .main_prompts import (
 )
 from .main_screenplay import build_main_document, index_main_evidence
 from .main_validation import validate_all_main, validate_main_story
-from .narrative_filter import classify_evidence
+from .narrative_filter import (
+    NARRATIVE_FILTER_VERSION,
+    classify_evidence,
+)
 from .prompts import (
     ADAPTATION_POLICY_VERSION,
     PROMPT_VERSION,
@@ -955,7 +958,10 @@ class StoryPipeline:
                 "sourceDigest": self.corpus.get("sourceDigest"),
                 "quest": quest,
             },
-            {"version": "side-classification-v1"},
+            {
+                "version": "side-classification-v1",
+                "narrativeFilterVersion": NARRATIVE_FILTER_VERSION,
+            },
         )
 
     def cache_key_for_side_summary(self, quest_id: int) -> str:
@@ -967,7 +973,10 @@ class StoryPipeline:
                 "quest": quest,
                 "characterIds": quest.get("characterIds") or [],
             },
-            {"promptVersion": SIDE_SUMMARY_PROMPT_VERSION},
+            {
+                "promptVersion": SIDE_SUMMARY_PROMPT_VERSION,
+                "narrativeFilterVersion": NARRATIVE_FILTER_VERSION,
+            },
         )
 
     def _side_classification(
@@ -1185,6 +1194,7 @@ class StoryPipeline:
             {
                 "promptVersion": SIDE_SCREENPLAY_PROMPT_VERSION,
                 "assemblyVersion": SIDE_ASSEMBLY_VERSION,
+                "narrativeFilterVersion": NARRATIVE_FILTER_VERSION,
             },
         )
 
@@ -1323,7 +1333,10 @@ class StoryPipeline:
                 "sideStoryId": side_story_id,
                 "mainDocumentDigests": main_digests,
             },
-            {"version": SIDE_MATCH_VERSION},
+            {
+                "version": SIDE_MATCH_VERSION,
+                "narrativeFilterVersion": NARRATIVE_FILTER_VERSION,
+            },
         )
 
     def invalidate_side_quest_cache(self, quest_id: int) -> bool:
@@ -1578,7 +1591,10 @@ class StoryPipeline:
                     "sideStoryId": side_story_id,
                     "mainDocumentDigests": main_digests_before,
                 },
-                {"version": SIDE_MATCH_VERSION},
+                {
+                    "version": SIDE_MATCH_VERSION,
+                    "narrativeFilterVersion": NARRATIVE_FILTER_VERSION,
+                },
             )
             self._last_side_cache_keys[
                 f"side-match:{side_story_id}"

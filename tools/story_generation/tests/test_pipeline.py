@@ -2323,6 +2323,56 @@ class PipelineTests(unittest.TestCase):
             self.assertTrue(pipeline.invalidate_side_story_cache("S100"))
             self.assertTrue(pipeline.invalidate_side_match_cache("S100"))
 
+    def test_side_cache_keys_bind_narrative_filter_version(self):
+        corpus = synthetic_side_corpus()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            main_root = root / "main-candidate"
+            write_main_candidate_fixture(main_root)
+            pipeline = StoryPipeline(
+                corpus=corpus,
+                metadata_generator=RecordingGenerator(),
+                cache=DigestCache(root / "cache"),
+                work_root=root / "work",
+                public_root=root / "full-candidate",
+            )
+            baseline = {
+                "classification": pipeline.cache_key_for_side_classification(
+                    100
+                ),
+                "summary": pipeline.cache_key_for_side_summary(100),
+                "story": pipeline.cache_key_for_side_story("S100"),
+                "match": pipeline.cache_key_for_side_match(
+                    "S100",
+                    main_root=main_root,
+                ),
+            }
+
+            with mock.patch.object(
+                pipeline_module,
+                "NARRATIVE_FILTER_VERSION",
+                "narrative-filter-future",
+            ):
+                changed = {
+                    "classification": (
+                        pipeline.cache_key_for_side_classification(100)
+                    ),
+                    "summary": pipeline.cache_key_for_side_summary(100),
+                    "story": pipeline.cache_key_for_side_story("S100"),
+                    "match": pipeline.cache_key_for_side_match(
+                        "S100",
+                        main_root=main_root,
+                    ),
+                }
+
+            self.assertEqual(set(baseline), set(changed))
+            self.assertTrue(
+                all(
+                    baseline[key] != changed[key]
+                    for key in baseline
+                )
+            )
+
     def test_side_pipeline_keeps_all_default_matches_and_bounds_thematic_references(self):
         matches = [
             {

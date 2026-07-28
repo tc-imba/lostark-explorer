@@ -6,6 +6,10 @@ from collections import Counter
 from dataclasses import asdict, is_dataclass
 from typing import Any
 
+from tools.story_generation.narrative_filter import (
+    contains_gameplay_instruction,
+)
+
 
 _NARRATIVE_CATEGORIES = {
     "narrative-world",
@@ -146,6 +150,28 @@ def validate_all_side(
             )
         for shot in shots:
             provenance = shot.get("provenance") or {}
+            blocks = shot.get("blocks") or []
+            if not blocks:
+                issues.append(
+                    _issue(
+                        "side-shot-without-blocks",
+                        "支线镜头缺少电影剧本内容。",
+                        sideStoryId=side_story_id,
+                        shotId=shot.get("shotId"),
+                    )
+                )
+            for block in blocks:
+                if contains_gameplay_instruction(
+                    str(block.get("textZh") or "")
+                ):
+                    issues.append(
+                        _issue(
+                            "gameplay-in-side-screenplay",
+                            "支线电影剧本正文包含游戏操作说明。",
+                            sideStoryId=side_story_id,
+                            shotId=shot.get("shotId"),
+                        )
+                    )
             if not (
                 provenance.get("questEvidenceIds")
                 or provenance.get("cutsceneEvidenceIds")

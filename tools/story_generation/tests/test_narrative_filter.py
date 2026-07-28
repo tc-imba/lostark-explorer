@@ -64,6 +64,29 @@ class NarrativeFilterTests(unittest.TestCase):
         self.assertEqual("narrative", result.destination)
         self.assertEqual("艾伦带着石板赶往边境。", result.retained_text_zh)
 
+    def test_common_menu_and_skill_instructions_are_gameplay_only(self):
+        for text in (
+            "点击可以打开公会菜单。\n申请加入适合你的公会吧！",
+            "按下数字键即可立即使用药水类物品。",
+            "在地图中点击占领的据点时，可以立即移动至该位置。",
+            "再次点击关闭开关技能吧。",
+            "参加投票键进行申请吧。",
+        ):
+            with self.subTest(text=text):
+                result = classify_evidence(evidence("dialogue", text))
+                self.assertEqual("gameplay-only", result.destination)
+                self.assertEqual("", result.retained_text_zh)
+
+    def test_physical_button_and_device_actions_remain_narrative(self):
+        for text in (
+            "居民按下人造物核心的特定部分，核心随即掉了下来。",
+            "必须按下铜板，才能阻止水压继续飙升。",
+        ):
+            with self.subTest(text=text):
+                result = classify_evidence(evidence("dialogue", text))
+                self.assertEqual("narrative", result.destination)
+                self.assertEqual(text, result.retained_text_zh)
+
     def test_cutscene_dialogue_is_narrative(self):
         result = classify_evidence(
             evidence(

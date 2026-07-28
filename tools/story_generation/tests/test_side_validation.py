@@ -68,6 +68,13 @@ def audit_fixture() -> tuple[dict, dict, dict, list, dict]:
                                 ],
                                 "cutsceneEvidenceIds": [],
                             },
+                            "blocks": [
+                                {
+                                    "blockId": "block-S1-001",
+                                    "type": "fact",
+                                    "textZh": "剧情事实。",
+                                }
+                            ],
                         }
                     ],
                 }
@@ -155,6 +162,31 @@ class SideValidationTests(unittest.TestCase):
         self.assertIn(
             "side-story-without-shots",
             {issue["code"] for issue in report["issues"]},
+        )
+
+    def test_empty_or_gameplay_side_shot_is_blocking(self):
+        source, classifications, summaries, stories, matches = audit_fixture()
+        empty = copy.deepcopy(stories)
+        empty[0]["scenes"][0]["shots"][0]["blocks"] = []
+
+        empty_report = validate_all_side(
+            source, classifications, summaries, empty, matches
+        )
+        self.assertIn(
+            "side-shot-without-blocks",
+            {issue["code"] for issue in empty_report["issues"]},
+        )
+
+        gameplay = copy.deepcopy(stories)
+        gameplay[0]["scenes"][0]["shots"][0]["blocks"][0][
+            "textZh"
+        ] = "点击可以打开公会菜单。"
+        gameplay_report = validate_all_side(
+            source, classifications, summaries, gameplay, matches
+        )
+        self.assertIn(
+            "gameplay-in-side-screenplay",
+            {issue["code"] for issue in gameplay_report["issues"]},
         )
 
     def test_default_match_without_structural_signal_is_blocking(self):

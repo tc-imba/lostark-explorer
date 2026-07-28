@@ -165,6 +165,48 @@ class SideScreenplayTests(unittest.TestCase):
             )
         )
 
+    def test_excludes_menu_instructions_from_side_screenplay_blocks(self):
+        quest = quest_fixture()
+        quest["evidence"].append(
+            {
+                "evidenceId": "Q105103:talk:0002",
+                "kind": "talk",
+                "rawChinese": (
+                    "点击可以打开公会菜单。\n"
+                    "申请加入适合你的公会吧！"
+                ),
+            }
+        )
+        assembly = assembly_fixture()
+        assembly["scenes"][0]["shots"][0]["evidenceIds"].append(
+            "Q105103:talk:0002"
+        )
+
+        document = build_side_document(
+            definition=definition_fixture(),
+            quests=[quest],
+            summaries={105103: summary_fixture()},
+            cutscenes=[],
+            assembly=assembly,
+        )
+
+        block_evidence = {
+            evidence_id
+            for scene in document["scenes"]
+            for shot in scene["shots"]
+            for block in shot["blocks"]
+            for evidence_id in block["provenance"]["evidenceIds"]
+        }
+        dispositions = {
+            item["evidenceId"]: item["destination"]
+            for item in document["dispositions"]
+        }
+        self.assertNotIn("Q105103:talk:0002", block_evidence)
+        self.assertEqual(
+            "gameplay-only",
+            dispositions["Q105103:talk:0002"],
+        )
+
     def test_side_document_reuses_cinematic_provenance_contract(self):
         quest = quest_fixture()
         document = build_side_document(
