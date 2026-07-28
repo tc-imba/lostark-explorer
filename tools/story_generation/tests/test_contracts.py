@@ -1,0 +1,110 @@
+import unittest
+
+from tools.story_generation import contracts
+
+
+class PublicContractTests(unittest.TestCase):
+    def test_storyline_contract_requires_frontend_metrics_and_synopsis(self):
+        self.assertTrue(
+            {
+                "questCount",
+                "sceneCoveredQuestCount",
+                "totalEvidenceItems",
+                "disposedEvidenceItems",
+                "adaptationCounts",
+                "characterCounts",
+            }.issubset(contracts.StorylineMetrics.__required_keys__)
+        )
+        self.assertTrue(
+            {
+                "schemaVersion",
+                "storyline",
+                "synopsisZh",
+                "questIds",
+                "scenes",
+                "appendix",
+                "dispositions",
+                "metrics",
+            }.issubset(contracts.StorylineDocument.__required_keys__)
+        )
+        self.assertIn(
+            "displayTitle",
+            contracts.StorylineDefinition.__required_keys__,
+        )
+
+    def test_manifest_search_audit_and_attestation_contracts_are_typed(self):
+        self.assertTrue(
+            {
+                "schemaVersion",
+                "generatedAtUtc",
+                "sourceDigest",
+                "model",
+                "totals",
+                "artifacts",
+                "storylines",
+            }.issubset(contracts.Manifest.__required_keys__)
+        )
+        self.assertEqual(
+            frozenset({"schemaVersion", "results"}),
+            contracts.SearchIndex.__required_keys__,
+        )
+        self.assertTrue(
+            {
+                "schemaVersion",
+                "generatedAtUtc",
+                "sourceDigest",
+                "candidateArtifactDigest",
+                "model",
+                "pilot",
+                "coverage",
+                "errorCounts",
+                "warningCounts",
+                "issues",
+                "candidateContentPassed",
+                "publishable",
+            }.issubset(contracts.AuditReport.__required_keys__)
+        )
+        self.assertIn(
+            "attestedAtUtc",
+            contracts.ReleaseAttestation.__required_keys__,
+        )
+
+    def test_enriched_source_contracts_are_typed(self):
+        self.assertEqual(
+            frozenset(
+                {
+                    "type",
+                    "className",
+                    "questIds",
+                    "offset",
+                    "confidence",
+                }
+            ),
+            contracts.QuestRelationship.__required_keys__,
+        )
+        self.assertTrue(
+            {
+                "questId",
+                "classification",
+                "isMainStoryInferred",
+                "relationships",
+                "cutsceneIds",
+                "characterIds",
+            }.issubset(contracts.StorySourceQuest.__required_keys__)
+        )
+        self.assertTrue(
+            {
+                "schemaVersion",
+                "generatedAtUtc",
+                "sourceDigest",
+                "counts",
+                "quests",
+                "cutscenes",
+                "characters",
+                "warnings",
+            }.issubset(contracts.StorySourceDocument.__required_keys__)
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
