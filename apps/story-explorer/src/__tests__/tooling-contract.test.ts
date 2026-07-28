@@ -89,4 +89,23 @@ describe("E2E command boundaries", () => {
       'PLAYWRIGHT_TEST_BASE_URL="$project_url"',
     );
   });
+
+  it("reuses an existing local preview without weakening isolated CI E2E", () => {
+    const config = fs.readFileSync(
+      path.resolve(process.cwd(), "playwright.config.ts"),
+      "utf8",
+    );
+    const workflow = fs.readFileSync(
+      path.resolve(
+        process.cwd(),
+        "../../.github/workflows/story-explorer-pages.yml",
+      ),
+      "utf8",
+    );
+
+    expect(config).toContain(
+      'reuseExistingServer: process.env.CI !== "true"',
+    );
+    expect(workflow).toContain("reuseExistingServer: false");
+  });
 });

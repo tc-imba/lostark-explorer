@@ -20,7 +20,7 @@ export default defineConfig({
   webServer: {
     command: "npm run preview:e2e",
     url: baseURL,
-    reuseExistingServer: false,
+    reuseExistingServer: process.env.CI !== "true",
     timeout: 60_000,
   },
   projects: [
