@@ -1455,10 +1455,12 @@ def file_digest(path: str | Path) -> str:
 _JSON_WHITESPACE = b" \t\r\n"
 _CANDIDATE_DIGEST_PROJECTION_PATHS = {
     "manifest.json": {
+        ("artifacts", "candidateArtifactDigest"),
         ("artifacts", "auditReportDigest"),
         ("artifacts", "productionBuildDigest"),
     },
     "story-data/manifest.json": {
+        ("artifacts", "candidateArtifactDigest"),
         ("artifacts", "auditReportDigest"),
         ("artifacts", "productionBuildDigest"),
     },

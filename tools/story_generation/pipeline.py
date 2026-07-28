@@ -2695,6 +2695,7 @@ class FullStoryPipeline:
         ]
         | None = None,
         progress: Callable[[str], None] | None = None,
+        verification_runner: Callable[[str], None] | None = None,
     ) -> None:
         self.source = source
         self.cache = cache
@@ -2715,6 +2716,7 @@ class FullStoryPipeline:
         self.no_cache = no_cache
         self.stage_handlers = dict(stage_handlers or {})
         self.progress = progress or (lambda message: None)
+        self.verification_runner = verification_runner
         self._main_pipeline: StoryPipeline | None = None
         self._side_pipeline: StoryPipeline | None = None
 
@@ -3004,17 +3006,204 @@ class FullStoryPipeline:
     ) -> dict[str, Any]:
         if context["mode"] != "auto-full":
             return {"skipped": True, "candidateContentPassed": True}
-        return {"deferredToReleaseGate": True, "candidateContentPassed": True}
+        exported = context["export"]
+        staging = Path(exported["stagingPath"])
+        run_root = Path(exported["runRoot"])
+        audit_digest = file_digest(staging / "audit-report.json")
+        manifest_path = staging / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        artifacts = dict(manifest.get("artifacts") or {})
+        artifacts.update(
+            {
+                "releaseAttestationPath": "release-attestation.json",
+                "candidateArtifactDigest": "",
+                "auditReportDigest": audit_digest,
+                "productionBuildDigest": "",
+            }
+        )
+        manifest["artifacts"] = artifacts
+        manifest_path.write_bytes(canonical_json_bytes(manifest))
+        candidate_digest = candidate_tree_digest(staging)
+        artifacts["candidateArtifactDigest"] = candidate_digest
+        manifest["artifacts"] = artifacts
+        manifest_path.write_bytes(canonical_json_bytes(manifest))
+        if candidate_tree_digest(staging) != candidate_digest:
+            raise RuntimeError("candidate digest changed while binding audit")
+        candidate_dist = run_root / "candidate-dist"
+        helper = self._story_pipeline(
+            corpus=self.source,
+            public_root=self.public_root,
+        )
+        with helper._mounted_candidate(staging, run_root):
+            for check in (
+                "frontendTests",
+                "productionBuild",
+                "endToEndTests",
+            ):
+                self._run_verification(check)
+            scan_for_secrets(
+                [staging, self.public_root, self.dist_root],
+                registered_values=self.secret_values,
+            )
+            if candidate_tree_digest(self.public_root) != candidate_digest:
+                raise RuntimeError(
+                    "candidate changed during frontend verification"
+                )
+            if candidate_dist.exists():
+                shutil.rmtree(candidate_dist)
+            shutil.copytree(self.dist_root, candidate_dist)
+        build_digest = production_tree_digest(candidate_dist)
+        return {
+            "candidateArtifactDigest": candidate_digest,
+            "auditReportDigest": audit_digest,
+            "productionBuildDigest": build_digest,
+            "candidateDistPath": str(candidate_dist),
+            "candidateContentPassed": True,
+        }
+
+    def _run_verification(self, name: str) -> None:
+        if self.verification_runner is not None:
+            self.verification_runner(name)
+            return
+        npm = "npm.cmd" if os.name == "nt" else "npm"
+        commands = {
+            "frontendTests": (
+                npm,
+                "--prefix",
+                "apps/story-explorer",
+                "test",
+                "--",
+                "--run",
+            ),
+            "productionBuild": (
+                npm,
+                "--prefix",
+                "apps/story-explorer",
+                "run",
+                "build",
+            ),
+            "endToEndTests": (
+                npm,
+                "--prefix",
+                "apps/story-explorer",
+                "run",
+                "test:e2e",
+            ),
+        }
+        command = commands.get(name)
+        if command is None:
+            raise RuntimeError(f"unknown full verification stage: {name}")
+        try:
+            subprocess.run(command, cwd=self.repo_root, check=True)
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise RuntimeError(
+                f"full verification failed: {name}"
+            ) from error
 
     def _stage_promotion(
         self,
         context: dict[str, Any],
     ) -> dict[str, Any]:
         staging = Path(context["export"]["stagingPath"])
-        atomic_promote(staging, self.public_root)
+        if context["mode"] != "auto-full":
+            atomic_promote(staging, self.public_root)
+            return {
+                "outputPath": str(self.public_root),
+                "promoted": True,
+                "candidateContentPassed": True,
+            }
+        frontend = context["frontend-tests"]
+        candidate_dist = Path(frontend["candidateDistPath"])
+        run_root = Path(context["export"]["runRoot"])
+        release_candidate = run_root / "release-candidate"
+        release_dist = run_root / "release-dist"
+        if release_candidate.exists():
+            shutil.rmtree(release_candidate)
+        if release_dist.exists():
+            shutil.rmtree(release_dist)
+        shutil.copytree(staging, release_candidate)
+        shutil.copytree(candidate_dist, release_dist)
+        release_dist_story = release_dist / "story-data"
+
+        manifest = json.loads(
+            (release_candidate / "manifest.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        artifacts = dict(manifest.get("artifacts") or {})
+        artifacts.update(
+            {
+                "releaseAttestationPath": "release-attestation.json",
+                "candidateArtifactDigest": frontend[
+                    "candidateArtifactDigest"
+                ],
+                "auditReportDigest": frontend["auditReportDigest"],
+                "productionBuildDigest": frontend[
+                    "productionBuildDigest"
+                ],
+            }
+        )
+        manifest["artifacts"] = artifacts
+        manifest_bytes = canonical_json_bytes(manifest)
+        (release_candidate / "manifest.json").write_bytes(manifest_bytes)
+        (release_dist_story / "manifest.json").write_bytes(manifest_bytes)
+
+        attestation = {
+            "schemaVersion": 2,
+            "attestedAtUtc": datetime.now(timezone.utc).isoformat(),
+            "candidateArtifactDigest": frontend[
+                "candidateArtifactDigest"
+            ],
+            "auditReportDigest": frontend["auditReportDigest"],
+            "productionBuildDigest": frontend[
+                "productionBuildDigest"
+            ],
+            "checks": {
+                "candidateContentGate": True,
+                "unitTests": True,
+                "componentTests": True,
+                "endToEndTests": True,
+                "productionBuild": True,
+                "secretScan": True,
+            },
+            "publishable": True,
+        }
+        attestation_bytes = canonical_json_bytes(attestation)
+        (release_candidate / "release-attestation.json").write_bytes(
+            attestation_bytes
+        )
+        (release_dist_story / "release-attestation.json").write_bytes(
+            attestation_bytes
+        )
+        if (
+            candidate_tree_digest(release_candidate)
+            != frontend["candidateArtifactDigest"]
+        ):
+            raise RuntimeError("release candidate digest changed")
+        if (
+            production_tree_digest(release_dist)
+            != frontend["productionBuildDigest"]
+        ):
+            raise RuntimeError("release production digest changed")
+        scan_for_secrets(
+            [release_candidate, release_dist],
+            registered_values=self.secret_values,
+        )
+        lock_path = publication_release_lock_path(
+            self.public_root,
+            self.dist_root,
+        )
+        with repository_release_lock(lock_path):
+            atomic_promote_many(
+                (
+                    (release_candidate, self.public_root),
+                    (release_dist, self.dist_root),
+                )
+            )
         return {
             "outputPath": str(self.public_root),
             "promoted": True,
+            "attestation": attestation,
             "candidateContentPassed": True,
         }
 

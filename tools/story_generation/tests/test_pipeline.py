@@ -1,5 +1,6 @@
 import copy
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -24,6 +25,7 @@ from tools.story_generation.export import (
     render_main_story_markdown,
     render_storyline_markdown,
     scan_for_secrets,
+    tree_digest,
 )
 from tools.story_generation.corpus import storyline_sort_key
 from tools.story_generation.pipeline import FullStoryPipeline, StoryPipeline
@@ -714,6 +716,145 @@ class FullPipelineTests(unittest.TestCase):
                 cache.get(pipeline.stage_cache_key("side-screenplays"))
             )
             self.assertFalse((root / "public").exists())
+
+
+class FullReleaseTests(unittest.TestCase):
+    def release_fixture(self, root, *, fail_e2e=False):
+        public = root / "public"
+        dist = root / "dist"
+        staging = root / "run" / "candidate"
+        public.mkdir(parents=True)
+        dist.mkdir(parents=True)
+        staging.mkdir(parents=True)
+        (public / "old.txt").write_text("old-public", encoding="utf-8")
+        (dist / "old.txt").write_text("old-dist", encoding="utf-8")
+        audit = {
+            "schemaVersion": 2,
+            "sourceDigest": "sha256:release-source",
+            "coverage": {},
+            "issues": [],
+            "candidateContentPassed": True,
+            "publishable": False,
+        }
+        (staging / "audit-report.json").write_text(
+            json.dumps(audit),
+            encoding="utf-8",
+        )
+        (staging / "manifest.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 2,
+                    "sourceDigest": "sha256:release-source",
+                    "artifacts": {
+                        "auditReportPath": "audit-report.json",
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        (staging / "content.json").write_text(
+            '{"ok":true}',
+            encoding="utf-8",
+        )
+
+        def verify(name):
+            if name == "productionBuild":
+                if dist.exists():
+                    shutil.rmtree(dist)
+                (dist / "story-data").mkdir(parents=True)
+                (dist / "index.html").write_text(
+                    "<!doctype html>",
+                    encoding="utf-8",
+                )
+                shutil.copytree(
+                    public,
+                    dist / "story-data",
+                    dirs_exist_ok=True,
+                )
+            if name == "endToEndTests" and fail_e2e:
+                raise RuntimeError("fixture E2E failed")
+
+        pipeline = FullStoryPipeline(
+            source={
+                "schemaVersion": 2,
+                "sourceDigest": "sha256:release-source",
+                "counts": {
+                    "quests": 4006,
+                    "main": 631,
+                    "nonMain": 3375,
+                    "cutscenes": 0,
+                    "characters": 0,
+                },
+                "quests": [],
+                "cutscenes": [],
+            },
+            cache=DigestCache(root / "cache"),
+            work_root=root / "work",
+            public_root=public,
+            dist_root=dist,
+            verification_runner=verify,
+        )
+        context = {
+            "mode": "auto-full",
+            "candidate-audit": audit,
+            "export": {
+                "stagingPath": str(staging),
+                "runRoot": str(root / "run"),
+            },
+        }
+        return pipeline, context, public, dist
+
+    def test_release_binds_digests_and_atomically_promotes_public_and_dist(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pipeline, context, public, dist = self.release_fixture(root)
+
+            frontend = pipeline._stage_frontend_tests(context)
+            context["frontend-tests"] = frontend
+            promoted = pipeline._stage_promotion(context)
+
+            attestation = json.loads(
+                (public / "release-attestation.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertTrue(attestation["publishable"])
+            self.assertEqual(
+                frontend["candidateArtifactDigest"],
+                attestation["candidateArtifactDigest"],
+            )
+            self.assertEqual(
+                frontend["auditReportDigest"],
+                attestation["auditReportDigest"],
+            )
+            self.assertEqual(
+                frontend["productionBuildDigest"],
+                attestation["productionBuildDigest"],
+            )
+            self.assertEqual(
+                (public / "manifest.json").read_bytes(),
+                (dist / "story-data" / "manifest.json").read_bytes(),
+            )
+            self.assertTrue(promoted["promoted"])
+
+    def test_failing_e2e_leaves_old_public_and_dist_byte_identical(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pipeline, context, public, dist = self.release_fixture(
+                root,
+                fail_e2e=True,
+            )
+            public_before = tree_digest(public)
+            dist_before = tree_digest(dist)
+
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "fixture E2E failed",
+            ):
+                pipeline._stage_frontend_tests(context)
+
+            self.assertEqual(public_before, tree_digest(public))
+            self.assertEqual(dist_before, tree_digest(dist))
 
 
 class MainSideExportTests(unittest.TestCase):
