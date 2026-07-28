@@ -51,6 +51,10 @@ def _pipeline_sensitive_values(config) -> tuple[str, ...]:
     return tuple(config.sensitive_values)
 
 
+def _pipeline_secret_values(config) -> tuple[str, ...]:
+    return tuple(config.secret_values)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="lostark-story",
@@ -111,6 +115,7 @@ def main(argv: list[str] | None = None) -> int:
             load_compact_aid(args.compact_aid),
         )
     sensitive_values = []
+    secret_values = []
     if args.mode in {"validate", "validate-main", "validate-side"}:
         def unavailable_generator(storyline, quests):
             raise RuntimeError("validate mode performs no model calls")
@@ -123,6 +128,7 @@ def main(argv: list[str] | None = None) -> int:
             allow_remote_proxy=args.allow_remote_proxy,
         )
         sensitive_values = _pipeline_sensitive_values(config)
+        secret_values = _pipeline_secret_values(config)
         client = ResponsesClient(config)
 
         def generator(storyline, quests):
@@ -144,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
         work_root=args.work_dir,
         public_root=args.output,
         sensitive_values=sensitive_values,
+        secret_values=secret_values,
     )
     for invalidation in args.invalidate:
         if invalidation.startswith("side-quest:"):

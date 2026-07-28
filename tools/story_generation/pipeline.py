@@ -131,6 +131,7 @@ class StoryPipeline:
         verification_commands: dict[str, Sequence[str]] | None = None,
         model: str = "gpt-5.6-sol",
         sensitive_values: Iterable[str] = (),
+        secret_values: Iterable[str] | None = None,
         expectations: dict[str, int] | None = None,
         generator_version: str = "generator-v2",
         schema_version: str = "public-schema-v1",
@@ -159,6 +160,15 @@ class StoryPipeline:
         self.dist_root = Path(dist_root or self.frontend_root / "dist")
         self.model = model
         self.sensitive_values = tuple(value for value in sensitive_values if value)
+        self.secret_values = tuple(
+            value
+            for value in (
+                self.sensitive_values
+                if secret_values is None
+                else secret_values
+            )
+            if value
+        )
         self.generator_version = generator_version
         self.schema_version = schema_version
         self.settings_version = settings_version
@@ -2010,7 +2020,7 @@ class StoryPipeline:
                 )
             scan_for_secrets(
                 [staging],
-                registered_values=self.sensitive_values,
+                registered_values=self.secret_values,
             )
 
             candidate_dist = run_root / "candidate-dist"
@@ -2025,7 +2035,7 @@ class StoryPipeline:
                 self._run_check("productionBuild")
                 scan_for_secrets(
                     [staging, self.public_root, self.dist_root],
-                    registered_values=self.sensitive_values,
+                    registered_values=self.secret_values,
                 )
                 self._run_check("endToEndTests")
                 if candidate_tree_digest(self.public_root) != candidate_digest:
@@ -2055,7 +2065,7 @@ class StoryPipeline:
                         self.dist_root,
                     ],
                     excluded_paths=[lock_path],
-                    registered_values=self.sensitive_values,
+                    registered_values=self.secret_values,
                 )
                 build_digest = production_tree_digest(self.dist_root)
                 if production_tree_digest(self.dist_root) != build_digest:
@@ -2132,7 +2142,7 @@ class StoryPipeline:
             scan_bytes_for_secrets(
                 serialized_attestation,
                 label="release-attestation.json",
-                registered_values=self.sensitive_values,
+                registered_values=self.secret_values,
             )
             release_candidate_attestation = self._write_attestation(
                 release_candidate,
@@ -2237,7 +2247,7 @@ class StoryPipeline:
                     release_candidate,
                     release_dist,
                 ],
-                registered_values=self.sensitive_values,
+                registered_values=self.secret_values,
             )
             self._release_checkpoint(
                 "releaseSecretsScanned",
@@ -2298,7 +2308,7 @@ class StoryPipeline:
                     )
                 scan_for_secrets(
                     [self.public_root, self.dist_root],
-                    registered_values=self.sensitive_values,
+                    registered_values=self.secret_values,
                 )
                 self._release_checkpoint(
                     "promotedBytesValidated",
@@ -2539,7 +2549,7 @@ class StoryPipeline:
                     fail(f"dist/public parity mismatch: {relative.as_posix()}")
             scan_for_secrets(
                 [self.public_root, self.dist_root],
-                registered_values=self.sensitive_values,
+                registered_values=self.secret_values,
             )
         except Exception as error:
             fail(f"{type(error).__name__}: {error}")
@@ -2615,7 +2625,7 @@ class StoryPipeline:
                 )
             scan_for_secrets(
                 [staging],
-                registered_values=self.sensitive_values,
+                registered_values=self.secret_values,
             )
 
             response = {

@@ -145,17 +145,18 @@ class CliIntegrationTests(unittest.TestCase):
             errors,
         )
 
-    def test_cli_forwards_every_registered_sensitive_provider_value(self):
+    def test_cli_forwards_only_exact_secret_values_to_public_scans(self):
         config = SimpleNamespace(
             sensitive_values=(
                 "provider-secret",
                 "Sensitive Provider",
                 "https://proxy.example/v1/responses",
-            )
+            ),
+            secret_values=("provider-secret",),
         )
         self.assertEqual(
-            config.sensitive_values,
-            cli._pipeline_sensitive_values(config),
+            config.secret_values,
+            cli._pipeline_secret_values(config),
         )
 
 

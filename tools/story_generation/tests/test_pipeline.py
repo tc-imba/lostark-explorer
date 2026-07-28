@@ -591,6 +591,39 @@ class CacheTests(unittest.TestCase):
             )
 
 
+class SecretScanTests(unittest.TestCase):
+    def test_pipeline_scans_with_exact_secret_values_not_redaction_canaries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pipeline = StoryPipeline(
+                corpus=synthetic_corpus(),
+                metadata_generator=RecordingGenerator(),
+                cache=DigestCache(root / "cache"),
+                work_root=root / "work",
+                public_root=root / "public",
+                sensitive_values=(
+                    "proxy.example",
+                    "/v1/responses",
+                    "super-secret-token-123456",
+                ),
+                secret_values=("super-secret-token-123456",),
+                expectations=FIXTURE_EXPECTATIONS,
+            )
+
+            with mock.patch.object(
+                pipeline_module,
+                "scan_for_secrets",
+            ) as scanner:
+                pipeline.run("generate")
+
+            self.assertTrue(scanner.call_args_list)
+            for call in scanner.call_args_list:
+                self.assertEqual(
+                    ("super-secret-token-123456",),
+                    tuple(call.kwargs["registered_values"]),
+                )
+
+
 class MainSideExportTests(unittest.TestCase):
     def test_side_export_writes_story_quest_match_and_aggregate_artifacts(self):
         corpus = synthetic_side_corpus()
