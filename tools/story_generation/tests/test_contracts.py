@@ -105,6 +105,32 @@ class PublicContractTests(unittest.TestCase):
             }.issubset(contracts.StorySourceDocument.__required_keys__)
         )
 
+    def test_cinematic_main_contracts_are_typed(self):
+        self.assertTrue(
+            {
+                "shotId",
+                "sequence",
+                "characterAssessment",
+                "characters",
+                "blocks",
+                "provenance",
+            }.issubset(contracts.MainShot.__required_keys__)
+        )
+        self.assertTrue(
+            {
+                "schemaVersion",
+                "storyline",
+                "titleZh",
+                "synopsisZh",
+                "synopsisProvenance",
+                "questIds",
+                "cutsceneIds",
+                "scenes",
+                "dispositions",
+                "metrics",
+            }.issubset(contracts.MainStoryDocument.__required_keys__)
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

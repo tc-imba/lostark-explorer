@@ -126,6 +126,107 @@ class StorySourceDocument(TypedDict):
     warnings: list[str | dict[str, object]]
 
 
+MainCharacterAssessment = Literal["identified", "unknown", "none-visible"]
+MainCharacterStatus = Literal["known", "inferred", "unknown"]
+MainDispositionDestination = Literal[
+    "screenplay",
+    "reference-only",
+    "gameplay-only",
+    "duplicate",
+]
+
+
+class MainAdaptation(TypedDict):
+    kinds: list[AdaptationKind]
+    noteZh: str
+
+
+class MainBlockProvenance(TypedDict):
+    mode: Literal["verbatim", "normalized", "adapted"]
+    evidenceIds: list[str]
+    adaptation: NotRequired[MainAdaptation]
+
+
+class MainBlock(TypedDict):
+    blockId: str
+    type: BlockType
+    textZh: str
+    provenance: MainBlockProvenance
+
+
+class MainCharacter(TypedDict):
+    characterId: str
+    displayName: str
+    status: MainCharacterStatus
+    confidence: float
+    evidenceIds: list[str]
+    rationaleZh: str
+
+
+class MainShotProvenance(TypedDict):
+    questEvidenceIds: list[str]
+    cutsceneEvidenceIds: list[str]
+
+
+class MainShot(TypedDict):
+    shotId: str
+    sequence: int
+    characterAssessment: MainCharacterAssessment
+    characters: list[MainCharacter]
+    blocks: list[MainBlock]
+    provenance: MainShotProvenance
+
+
+class MainScene(TypedDict):
+    sceneId: str
+    sequence: int
+    headingZh: str
+    questIds: list[int]
+    cutsceneIds: list[str]
+    shots: list[MainShot]
+
+
+class MainSynopsisFact(TypedDict):
+    textZh: str
+    evidenceIds: list[str]
+
+
+class MainDisposition(TypedDict):
+    evidenceId: str
+    destination: MainDispositionDestination
+    shotIds: list[str]
+    reasonZh: str
+
+
+class MainMetrics(TypedDict):
+    questCount: int
+    cutsceneCount: int
+    sceneCount: int
+    shotCount: int
+    narrativeEvidenceCount: int
+    disposedEvidenceCount: int
+
+
+class MainStoryline(TypedDict):
+    storylineId: str
+    groupIds: list[int]
+    slug: str
+    displayTitle: str
+
+
+class MainStoryDocument(TypedDict):
+    schemaVersion: Literal[2]
+    storyline: MainStoryline
+    titleZh: str
+    synopsisZh: str
+    synopsisProvenance: list[MainSynopsisFact]
+    questIds: list[int]
+    cutsceneIds: list[str]
+    scenes: list[MainScene]
+    dispositions: list[MainDisposition]
+    metrics: MainMetrics
+
+
 class EvidenceItem(TypedDict):
     evidenceId: str
     questId: int
