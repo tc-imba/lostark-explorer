@@ -733,6 +733,652 @@ def export_main_candidate(
     return manifest
 
 
+_PUBLIC_EVIDENCE_FIELDS = (
+    "evidenceId",
+    "questId",
+    "localizationKey",
+    "kind",
+    "rawChinese",
+    "normalizedChinese",
+    "explicitlyReferenced",
+    "sourceOrder",
+    "soundEvent",
+    "duplicateOf",
+)
+_PUBLIC_CUTSCENE_FIELDS = (
+    "cutsceneId",
+    "status",
+    "questIds",
+    "characterIds",
+    "sceneReplayId",
+    "zoneIds",
+    "triggerUnitIds",
+    "warnings",
+)
+_PUBLIC_CUTSCENE_ENTRY_FIELDS = (
+    "evidenceId",
+    "sequence",
+    "localizationKey",
+    "textZh",
+    "characterId",
+    "duplicateOf",
+)
+_PRIVATE_METADATA_KEYS = {
+    "sourcepath",
+    "localpath",
+    "filepath",
+    "rawbinaryoffset",
+    "binaryoffset",
+    "byteoffset",
+    "prompt",
+    "rawprompt",
+    "rawresponse",
+    "modelresponse",
+    "responsebody",
+    "endpoint",
+    "endpointurl",
+    "apiendpoint",
+    "bearertoken",
+    "apikey",
+    "credential",
+    "credentials",
+    "secretvalue",
+}
+
+
+def _full_story_sort_key(value: str) -> tuple[int, ...]:
+    parts = re.findall(r"\d+", value)
+    return tuple(int(part) for part in parts) or (10**18,)
+
+
+def _public_nested_projection(value: Any) -> Any:
+    if is_dataclass(value):
+        value = asdict(value)
+    if isinstance(value, dict):
+        public = {}
+        for key, item in value.items():
+            normalized_key = re.sub(r"[^a-z0-9]", "", str(key).lower())
+            if normalized_key in _PRIVATE_METADATA_KEYS:
+                continue
+            public[str(key)] = _public_nested_projection(item)
+        return public
+    if isinstance(value, (list, tuple)):
+        return [_public_nested_projection(item) for item in value]
+    return value
+
+
+def _public_evidence(item: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: _jsonable(item[key])
+        for key in _PUBLIC_EVIDENCE_FIELDS
+        if key in item
+    }
+
+
+def _public_full_quest(
+    quest: dict[str, Any],
+    *,
+    summary: dict[str, Any] | None,
+    side_story_ids: list[str],
+) -> dict[str, Any]:
+    title = str(quest.get("title") or "").strip()
+    if not title:
+        title = _side_quest_title(quest)
+    return {
+        "schemaVersion": 2,
+        "questId": int(quest["questId"]),
+        "title": title,
+        "classification": quest.get("classification"),
+        "isMainStoryInferred": bool(
+            quest.get("isMainStoryInferred")
+            or quest.get("inferredMainStory")
+        ),
+        "mainGroupIds": list(
+            quest.get("mainGroupIds")
+            or quest.get("fullArcCombination")
+            or []
+        ),
+        "referencedQuestIds": list(
+            quest.get("referencedQuestIds") or []
+        ),
+        "relationships": _jsonable(quest.get("relationships") or []),
+        "zones": list(quest.get("zones") or []),
+        "cutsceneIds": list(quest.get("cutsceneIds") or []),
+        "characterIds": list(quest.get("characterIds") or []),
+        "summary": (
+            _public_nested_projection(summary)
+            if summary is not None
+            else None
+        ),
+        "sideStoryIds": side_story_ids,
+        "evidence": [
+            _public_evidence(item)
+            for item in quest.get("evidence") or []
+            if isinstance(item, dict)
+        ],
+    }
+
+
+def _public_cutscene(cutscene: dict[str, Any]) -> dict[str, Any]:
+    public = {
+        key: _public_nested_projection(cutscene[key])
+        for key in _PUBLIC_CUTSCENE_FIELDS
+        if key in cutscene
+    }
+    public["schemaVersion"] = 2
+    public["entries"] = [
+        {
+            key: _public_nested_projection(entry[key])
+            for key in _PUBLIC_CUTSCENE_ENTRY_FIELDS
+            if key in entry
+        }
+        for entry in cutscene.get("entries") or []
+        if isinstance(entry, dict)
+    ]
+    for key in ("shots", "cameraShots", "shotData"):
+        if key in cutscene:
+            public[key] = _public_nested_projection(cutscene[key])
+    return public
+
+
+def _cinematic_search_results(
+    main_documents: list[dict[str, Any]],
+    side_documents: list[dict[str, Any]],
+    quest_shards: dict[int, dict[str, Any]],
+    cutscene_shards: dict[str, dict[str, Any]],
+    matches: dict[str, list[dict[str, Any]]],
+) -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    evidence_targets: dict[str, dict[str, Any]] = {}
+    quest_targets: dict[int, tuple[str, str, str | None]] = {}
+
+    def add_document(
+        document: dict[str, Any],
+        *,
+        story_kind: str,
+        story_id: str,
+        title: str,
+        synopsis: str,
+    ) -> None:
+        results.append(
+            {
+                "id": f"{story_kind}-{story_id}",
+                "kind": f"{story_kind}-screenplay",
+                "titleZh": title,
+                "textZh": synopsis,
+                "storyKind": story_kind,
+                "storyId": story_id,
+            }
+        )
+        for scene in document.get("scenes") or []:
+            for shot in scene.get("shots") or []:
+                shot_id = str(shot.get("shotId") or "")
+                for quest_id in scene.get("questIds") or []:
+                    quest_targets.setdefault(
+                        int(quest_id),
+                        (story_kind, story_id, shot_id or None),
+                    )
+                for block in shot.get("blocks") or []:
+                    evidence_ids = list(
+                        (block.get("provenance") or {}).get("evidenceIds")
+                        or []
+                    )
+                    reference = None
+                    if evidence_ids:
+                        evidence_id = str(evidence_ids[0])
+                        reference_type = (
+                            "cutscene"
+                            if evidence_id.startswith("C")
+                            else "quest"
+                        )
+                        ref_id = evidence_id.split(":", 1)[0]
+                        reference = {
+                            "type": reference_type,
+                            "refId": ref_id,
+                            "itemId": evidence_id,
+                        }
+                    results.append(
+                        {
+                            "id": f"block-{block.get('blockId')}",
+                            "kind": f"{story_kind}-screenplay",
+                            "titleZh": title,
+                            "textZh": str(block.get("textZh") or ""),
+                            "storyKind": story_kind,
+                            "storyId": story_id,
+                            "shotId": shot_id or None,
+                            **(
+                                {"reference": reference}
+                                if reference is not None
+                                else {}
+                            ),
+                        }
+                    )
+                    for evidence_id in evidence_ids:
+                        evidence_targets.setdefault(
+                            str(evidence_id),
+                            {
+                                "storyKind": story_kind,
+                                "storyId": story_id,
+                                "shotId": shot_id or None,
+                            },
+                        )
+
+    for document in main_documents:
+        storyline = document.get("storyline") or {}
+        add_document(
+            document,
+            story_kind="main",
+            story_id=str(storyline.get("storylineId") or ""),
+            title=str(
+                document.get("titleZh")
+                or storyline.get("displayTitle")
+                or ""
+            ),
+            synopsis=str(document.get("synopsisZh") or ""),
+        )
+    for document in side_documents:
+        definition = document.get("sideStory") or {}
+        add_document(
+            document,
+            story_kind="side",
+            story_id=str(definition.get("sideStoryId") or ""),
+            title=str(document.get("titleZh") or ""),
+            synopsis=" ".join(
+                str(value)
+                for value in (
+                    document.get("shortSummaryZh"),
+                    document.get("fullSummaryZh"),
+                )
+                if value
+            ),
+        )
+
+    for quest_id, quest in sorted(quest_shards.items()):
+        target = quest_targets.get(quest_id)
+        if target is None:
+            continue
+        story_kind, story_id, shot_id = target
+        for item in quest.get("evidence") or []:
+            evidence_id = str(item.get("evidenceId") or "")
+            if not evidence_id:
+                continue
+            exact_target = evidence_targets.get(evidence_id) or {
+                "storyKind": story_kind,
+                "storyId": story_id,
+                "shotId": shot_id,
+            }
+            results.append(
+                {
+                    "id": f"quest-{evidence_id.replace(':', '-')}",
+                    "kind": "quest-evidence",
+                    "titleZh": f"任务 Q{quest_id} · {quest.get('title') or ''}",
+                    "textZh": str(
+                        item.get("normalizedChinese")
+                        or item.get("rawChinese")
+                        or ""
+                    ),
+                    **exact_target,
+                    "reference": {
+                        "type": "quest",
+                        "refId": f"Q{quest_id}",
+                        "itemId": evidence_id,
+                    },
+                }
+            )
+
+    for cutscene_id, cutscene in sorted(cutscene_shards.items()):
+        for entry in cutscene.get("entries") or []:
+            evidence_id = str(entry.get("evidenceId") or "")
+            target = evidence_targets.get(evidence_id)
+            if not evidence_id or target is None:
+                continue
+            results.append(
+                {
+                    "id": f"cutscene-{evidence_id.replace(':', '-')}",
+                    "kind": "cutscene-evidence",
+                    "titleZh": f"过场 {cutscene_id}",
+                    "textZh": str(entry.get("textZh") or ""),
+                    **target,
+                    "reference": {
+                        "type": "cutscene",
+                        "refId": cutscene_id,
+                        "itemId": evidence_id,
+                    },
+                }
+            )
+
+    for side_story_id, values in sorted(matches.items()):
+        for index, match in enumerate(values, 1):
+            target = match.get("target") or {}
+            storyline_id = str(target.get("storylineId") or "")
+            if not storyline_id:
+                continue
+            results.append(
+                {
+                    "id": f"supplement-{side_story_id}-{index}",
+                    "kind": "supplement",
+                    "titleZh": f"支线补充 {side_story_id}",
+                    "textZh": str(match.get("explanationZh") or ""),
+                    "storyKind": "main",
+                    "storyId": storyline_id,
+                    "shotId": target.get("shotId"),
+                    "reference": {
+                        "type": "supplement",
+                        "refId": side_story_id,
+                        "itemId": (
+                            f"match-{side_story_id}-"
+                            f"{target.get('shotId') or index}"
+                        ),
+                    },
+                }
+            )
+    return results
+
+
+def export_full_candidate(
+    root: str | Path,
+    *,
+    source: dict[str, Any],
+    main_documents: dict[str, dict[str, Any]] | list[dict[str, Any]],
+    side_documents: dict[str, dict[str, Any]] | list[dict[str, Any]],
+    quest_summaries: dict[int, dict[str, Any]],
+    cutscenes: list[dict[str, Any]] | dict[str, dict[str, Any]],
+    matches: dict[str, list[Any]],
+    audit: dict[str, Any],
+) -> dict[str, Any]:
+    """Export one complete schema-v2 tree using only public projections."""
+    output = Path(root)
+    output.mkdir(parents=True, exist_ok=True)
+    main_map = (
+        dict(main_documents)
+        if isinstance(main_documents, dict)
+        else {
+            str((document.get("storyline") or {}).get("storylineId") or ""):
+            document
+            for document in main_documents
+        }
+    )
+    side_map = (
+        dict(side_documents)
+        if isinstance(side_documents, dict)
+        else {
+            str((document.get("sideStory") or {}).get("sideStoryId") or ""):
+            document
+            for document in side_documents
+        }
+    )
+    ordered_main = [
+        main_map[key]
+        for key in sorted(main_map, key=_full_story_sort_key)
+    ]
+    ordered_side = [
+        side_map[key]
+        for key in sorted(side_map, key=_full_story_sort_key)
+    ]
+
+    main_corpus = {
+        "schemaVersion": 2,
+        "sourceDigest": source.get("sourceDigest"),
+        "storylines": [
+            {
+                **dict(document.get("storyline") or {}),
+                "questIds": list(document.get("questIds") or []),
+            }
+            for document in ordered_main
+        ],
+    }
+    main_manifest = export_main_candidate(
+        output,
+        main_corpus,
+        main_map,
+        audit,
+    )
+
+    normalized_matches = {
+        str(side_story_id): [
+            _public_nested_projection(item) for item in values
+        ]
+        for side_story_id, values in matches.items()
+    }
+    quest_to_side_stories: dict[int, list[str]] = {}
+    side_entries: list[dict[str, Any]] = []
+    by_main: dict[str, list[dict[str, Any]]] = {}
+    for document in ordered_side:
+        definition = document.get("sideStory") or {}
+        side_story_id = str(definition.get("sideStoryId") or "")
+        for quest_id in document.get("questIds") or []:
+            quest_to_side_stories.setdefault(int(quest_id), []).append(
+                side_story_id
+            )
+        story_path = f"side/stories/{side_story_id}.json"
+        json_path = f"side/downloads/{side_story_id}.json"
+        markdown_path = f"side/downloads/{side_story_id}.md"
+        _write_json(output / story_path, document)
+        _write_json(output / json_path, document)
+        _write_text(
+            output / markdown_path,
+            render_side_story_markdown(document),
+        )
+        story_matches = normalized_matches.get(side_story_id, [])
+        matched_main_ids = sorted(
+            {
+                str((match.get("target") or {}).get("storylineId") or "")
+                for match in story_matches
+                if (match.get("target") or {}).get("storylineId")
+            },
+            key=_full_story_sort_key,
+        )
+        side_entries.append(
+            {
+                "sideStoryId": side_story_id,
+                "titleZh": document.get("titleZh") or side_story_id,
+                "shortSummaryZh": document.get("shortSummaryZh") or "",
+                "questCount": len(document.get("questIds") or []),
+                "questIds": list(document.get("questIds") or []),
+                "cutsceneCount": len(document.get("cutsceneIds") or []),
+                "availability": document.get("availability") or {},
+                "categories": list(document.get("categories") or []),
+                "regions": list(document.get("regions") or []),
+                "matchedMainStorylineIds": matched_main_ids,
+                "storyPath": story_path,
+                "jsonPath": json_path,
+                "markdownPath": markdown_path,
+            }
+        )
+        _write_json(
+            output / "matches" / "by-side" / f"{side_story_id}.json",
+            {
+                "schemaVersion": 2,
+                "sideStoryId": side_story_id,
+                "matches": story_matches,
+            },
+        )
+        for match in story_matches:
+            storyline_id = str(
+                (match.get("target") or {}).get("storylineId") or ""
+            )
+            if storyline_id:
+                by_main.setdefault(storyline_id, []).append(match)
+    for storyline_id, values in by_main.items():
+        _write_json(
+            output / "matches" / "by-main" / f"{storyline_id}.json",
+            {
+                "schemaVersion": 2,
+                "storylineId": storyline_id,
+                "matches": values,
+            },
+        )
+
+    main_digests = {
+        str((document.get("storyline") or {}).get("storylineId") or ""):
+        hashlib.sha256(canonical_json_bytes(document)).hexdigest()
+        for document in ordered_main
+    }
+    side_manifest = {
+        "schemaVersion": 2,
+        "sourceDigest": source.get("sourceDigest"),
+        "totals": {
+            "classifiedNonMainQuests": sum(
+                quest.get("classification") == "non-main"
+                for quest in source.get("quests") or []
+                if isinstance(quest, dict)
+            ),
+            "narrativeQuestSummaries": len(quest_summaries),
+            "sideStories": len(ordered_side),
+            "matches": sum(
+                len(values) for values in normalized_matches.values()
+            ),
+        },
+        "artifacts": {
+            "allSummariesJsonPath": "downloads/all-side-summaries.json",
+            "allSummariesMarkdownPath": "downloads/all-side-summaries.md",
+            "allScreenplaysJsonPath": "downloads/all-side-screenplays.json",
+            "matchesByMainRoot": "matches/by-main",
+            "matchesBySideRoot": "matches/by-side",
+        },
+        "mainDocumentDigests": dict(sorted(main_digests.items())),
+        "stories": side_entries,
+    }
+    _write_json(output / "side" / "manifest.json", side_manifest)
+
+    ordered_summaries = [
+        _public_nested_projection(quest_summaries[key])
+        for key in sorted(quest_summaries)
+    ]
+    summaries_markdown = "\n\n".join(
+        f"## Q{summary['questId']}\n\n"
+        f"{summary.get('shortSummaryZh') or ''}"
+        for summary in ordered_summaries
+    )
+    if summaries_markdown:
+        summaries_markdown += "\n"
+    _write_json(
+        output / "downloads" / "all-side-summaries.json",
+        {"schemaVersion": 2, "summaries": ordered_summaries},
+    )
+    _write_text(
+        output / "downloads" / "all-side-summaries.md",
+        summaries_markdown,
+    )
+    _write_json(
+        output / "downloads" / "all-side-screenplays.json",
+        {"schemaVersion": 2, "stories": ordered_side},
+    )
+
+    quest_shards: dict[int, dict[str, Any]] = {}
+    for quest in sorted(
+        (
+            item
+            for item in source.get("quests") or []
+            if isinstance(item, dict) and "questId" in item
+        ),
+        key=lambda item: int(item["questId"]),
+    ):
+        quest_id = int(quest["questId"])
+        shard = _public_full_quest(
+            quest,
+            summary=quest_summaries.get(quest_id),
+            side_story_ids=sorted(
+                quest_to_side_stories.get(quest_id, []),
+                key=_full_story_sort_key,
+            ),
+        )
+        quest_shards[quest_id] = shard
+        _write_json(output / "quests" / f"Q{quest_id}.json", shard)
+
+    raw_cutscenes = (
+        list(cutscenes.values())
+        if isinstance(cutscenes, dict)
+        else list(cutscenes)
+    )
+    cutscene_shards: dict[str, dict[str, Any]] = {}
+    for cutscene in raw_cutscenes:
+        cutscene_id = str(cutscene.get("cutsceneId") or "")
+        if not cutscene_id:
+            continue
+        shard = _public_cutscene(cutscene)
+        cutscene_shards[cutscene_id] = shard
+        _write_json(output / "cutscenes" / f"{cutscene_id}.json", shard)
+
+    search_results = _cinematic_search_results(
+        ordered_main,
+        ordered_side,
+        quest_shards,
+        cutscene_shards,
+        normalized_matches,
+    )
+    _write_json(
+        output / "search-index.json",
+        {"schemaVersion": 2, "results": search_results},
+    )
+    _write_json(output / "audit-report.json", audit)
+
+    classifications = [
+        quest.get("classification")
+        for quest in source.get("quests") or []
+        if isinstance(quest, dict)
+    ]
+    manifest = {
+        "schemaVersion": 2,
+        "generatedAtUtc": (
+            audit.get("generatedAtUtc")
+            or source.get("generatedAtUtc")
+            or datetime.now(timezone.utc).isoformat()
+        ),
+        "sourceDigest": source.get("sourceDigest"),
+        "counts": {
+            "quests": len(quest_shards),
+            "mainQuests": sum(value == "main" for value in classifications),
+            "nonMainQuests": sum(
+                value == "non-main" for value in classifications
+            ),
+            "mainStorylines": len(ordered_main),
+            "narrativeSideQuests": len(ordered_summaries),
+            "sideStories": len(ordered_side),
+            "cutscenes": len(cutscene_shards),
+            "matches": sum(
+                len(values) for values in normalized_matches.values()
+            ),
+        },
+        "main": {
+            "manifestPath": "main/manifest.json",
+            "storylineCount": len(ordered_main),
+            "questCount": len(
+                {
+                    int(quest_id)
+                    for document in ordered_main
+                    for quest_id in document.get("questIds") or []
+                }
+            ),
+        },
+        "side": {
+            "manifestPath": "side/manifest.json",
+            "storyCount": len(ordered_side),
+            "classifiedNonMainQuestCount": sum(
+                value == "non-main" for value in classifications
+            ),
+            "narrativeQuestCount": len(ordered_summaries),
+        },
+        "artifacts": {
+            "questRoot": "quests",
+            "cutsceneRoot": "cutscenes",
+            "matchByMainRoot": "matches/by-main",
+            "matchBySideRoot": "matches/by-side",
+            "searchIndexPath": "search-index.json",
+            "auditReportPath": "audit-report.json",
+            "allMainJsonPath": "downloads/all-main.json",
+            "allMainMarkdownPath": "downloads/all-main.md",
+            "allSideSummariesJsonPath": "downloads/all-side-summaries.json",
+            "allSideSummariesMarkdownPath": "downloads/all-side-summaries.md",
+            "allSideScreenplaysJsonPath": (
+                "downloads/all-side-screenplays.json"
+            ),
+        },
+    }
+    _write_json(output / "manifest.json", manifest)
+    return manifest
+
+
 def scan_for_secrets(
     roots: Iterable[str | Path],
     *,

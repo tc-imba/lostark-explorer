@@ -16,6 +16,7 @@ from tools.story_generation.export import (
     atomic_promote,
     candidate_tree_digest,
     export_candidate,
+    export_full_candidate,
     export_main_candidate,
     export_side_candidate,
     file_digest,
@@ -590,7 +591,7 @@ class CacheTests(unittest.TestCase):
             )
 
 
-class ExportTests(unittest.TestCase):
+class MainSideExportTests(unittest.TestCase):
     def test_side_export_writes_story_quest_match_and_aggregate_artifacts(self):
         corpus = synthetic_side_corpus()
         classifications = {
@@ -744,6 +745,364 @@ class ExportTests(unittest.TestCase):
                 ),
             )
             self.assertFalse((root / "manifest.json").exists())
+
+
+class FullExportTests(unittest.TestCase):
+    def fixture(self):
+        documents, _ = (
+            __import__(
+                "tools.story_generation.tests.test_main_validation",
+                fromlist=["aggregate_fixture"],
+            )
+            .aggregate_fixture()
+        )
+        main_documents = {
+            document["storyline"]["storylineId"]: document
+            for document in documents
+        }
+        source_quests = []
+        for quest_id in range(1, 632):
+            source_quests.append(
+                {
+                    "questId": quest_id,
+                    "classification": "main",
+                    "relationships": [],
+                    "zones": [],
+                    "cutsceneIds": [],
+                    "characterIds": [],
+                    "evidence": [
+                        {
+                            "evidenceId": f"Q{quest_id}:summary:0001",
+                            "questId": quest_id,
+                            "kind": "summary",
+                            "rawChinese": f"主线任务 {quest_id}。",
+                            "normalizedChinese": f"主线任务 {quest_id}。",
+                            "sourceOrder": 0,
+                        }
+                    ],
+                }
+            )
+        source_quests.append(
+            {
+                "questId": 900100,
+                "classification": "non-main",
+                "relationships": [],
+                "zones": [101],
+                "cutsceneIds": ["C100"],
+                "characterIds": ["CHR1"],
+                "sourcePath": r"D:\private\quest.bin",
+                "rawBinaryOffset": 123456,
+                "prompt": "private prompt",
+                "rawResponse": "private model response",
+                "endpointUrl": "https://proxy.private/v1/responses",
+                "bearerToken": "super-secret-token",
+                "evidence": [
+                    {
+                        "evidenceId": "Q900100:summary:0001",
+                        "questId": 900100,
+                        "localizationKey": "que.900100.summary",
+                        "kind": "summary",
+                        "rawChinese": "守望者回忆灾祸前夜。",
+                        "normalizedChinese": "守望者回忆灾祸前夜。",
+                        "explicitlyReferenced": True,
+                        "sourceOrder": 0,
+                        "soundEvent": "event:/voice/guardian",
+                        "rawBinaryOffset": 999,
+                    }
+                ],
+            }
+        )
+        source_quests.append(
+            {
+                "questId": 900101,
+                "classification": "non-main",
+                "relationships": [],
+                "zones": [],
+                "cutsceneIds": [],
+                "characterIds": [],
+                "evidence": [],
+            }
+        )
+        source = {
+            "schemaVersion": 2,
+            "generatedAtUtc": "2026-07-28T00:00:00+00:00",
+            "sourceDigest": "sha256:full-export-fixture",
+            "counts": {
+                "quests": len(source_quests),
+                "main": 631,
+                "nonMain": 2,
+                "cutscenes": 1,
+                "characters": 1,
+            },
+            "quests": source_quests,
+            "cutscenes": [],
+            "characters": [],
+            "warnings": [],
+        }
+        side_document = {
+            "schemaVersion": 2,
+            "sideStory": {
+                "sideStoryId": "S900100",
+                "rootQuestIds": [900100],
+                "orderedQuestIds": [900100],
+                "branches": [],
+                "classVariants": [],
+                "orderingBasis": "standalone",
+                "warnings": [],
+            },
+            "availability": {
+                "classKeys": [],
+                "repeatable": False,
+                "historicalEvent": False,
+                "warnings": [],
+            },
+            "titleZh": "守望者的请求",
+            "shortSummaryZh": "灾祸前夜。",
+            "fullSummaryZh": "守望者回忆边境红光。",
+            "fullSummaryProvenance": [
+                {
+                    "textZh": "守望者回忆边境红光。",
+                    "evidenceIds": ["Q900100:summary:0001"],
+                }
+            ],
+            "questIds": [900100],
+            "cutsceneIds": ["C100"],
+            "scenes": [
+                {
+                    "sceneId": "scene-S900100-001",
+                    "sequence": 1,
+                    "headingZh": "外景 · 边境岗哨 · 夜",
+                    "questIds": [900100],
+                    "cutsceneIds": ["C100"],
+                    "shots": [
+                        {
+                            "shotId": "shot-S900100-001",
+                            "sequence": 1,
+                            "characterAssessment": "identified",
+                            "characters": [
+                                {
+                                    "characterId": "CHR1",
+                                    "displayName": "艾伦",
+                                    "status": "inferred",
+                                    "confidence": 0.8,
+                                    "evidenceIds": [
+                                        "Q900100:summary:0001"
+                                    ],
+                                    "rationaleZh": "来源支持。",
+                                }
+                            ],
+                            "blocks": [
+                                {
+                                    "blockId": "block-S900100-001",
+                                    "type": "fact",
+                                    "textZh": "守望者回忆边境红光。",
+                                    "provenance": {
+                                        "mode": "normalized",
+                                        "evidenceIds": [
+                                            "Q900100:summary:0001"
+                                        ],
+                                    },
+                                }
+                            ],
+                            "provenance": {
+                                "questEvidenceIds": [
+                                    "Q900100:summary:0001"
+                                ],
+                                "cutsceneEvidenceIds": [
+                                    "C100:dialogue:0001"
+                                ],
+                            },
+                        }
+                    ],
+                }
+            ],
+            "dispositions": [],
+            "metrics": {
+                "questCount": 1,
+                "cutsceneCount": 1,
+                "sceneCount": 1,
+                "shotCount": 1,
+                "narrativeEvidenceCount": 2,
+                "disposedEvidenceCount": 2,
+            },
+        }
+        summaries = {
+            900100: {
+                "questId": 900100,
+                "shortSummaryZh": "灾祸前夜。",
+                "prompt": "private summary prompt",
+                "rawResponse": "private summary response",
+                "facts": [
+                    {
+                        "textZh": "守望者回忆边境红光。",
+                        "evidenceIds": ["Q900100:summary:0001"],
+                    }
+                ],
+            }
+        }
+        cutscenes = [
+            {
+                "cutsceneId": "C100",
+                "status": "confirmed",
+                "questIds": [900100],
+                "characterIds": ["CHR1"],
+                "entries": [
+                    {
+                        "evidenceId": "C100:dialogue:0001",
+                        "sequence": 1,
+                        "textZh": "边境的风已经变了。",
+                        "characterId": "CHR1",
+                    }
+                ],
+                "sourcePath": r"D:\private\cutscene.bin",
+                "rawResponse": "private cutscene response",
+                "shotData": [
+                    {
+                        "label": "wide establishing shot",
+                        "sourcePath": r"D:\private\camera.bin",
+                        "rawBinaryOffset": 888,
+                    }
+                ],
+            }
+        ]
+        matches = {
+            "S900100": [
+                {
+                    "sideStoryId": "S900100",
+                    "level": "high",
+                    "target": {
+                        "storylineId": "1",
+                        "sceneId": "scene-1-001",
+                        "shotId": "shot-1-001",
+                    },
+                    "placement": "during",
+                    "supplementType": "worldbuilding",
+                    "explanationZh": "共享区域与角色。",
+                    "evidenceSignals": [
+                        {"kind": "shared-zone"},
+                        {"kind": "shared-character"},
+                    ],
+                    "availabilityWarnings": [],
+                    "defaultRecommendation": True,
+                }
+            ]
+        }
+        audit = {
+            "schemaVersion": 2,
+            "generatedAtUtc": "2026-07-28T00:00:00+00:00",
+            "sourceDigest": source["sourceDigest"],
+            "coverage": {
+                "quests": f"{len(source_quests)} / {len(source_quests)}",
+                "mainQuests": "631 / 631",
+                "mainStorylines": "22 / 22",
+                "classifiedNonMainQuests": "2 / 2",
+                "narrativeSideSummaries": "all / all",
+                "sideScreenplays": "all / all",
+            },
+            "categoryCounts": {"narrative-world": 1, "system-only": 1},
+            "matchLevelCounts": {"high": 1},
+            "cutsceneCoverage": {"confirmedCutscenes": "1 / 1"},
+            "errorCounts": {},
+            "warningCounts": {},
+            "issues": [],
+            "candidateContentPassed": True,
+            "publishable": False,
+        }
+        return (
+            source,
+            main_documents,
+            {"S900100": side_document},
+            summaries,
+            cutscenes,
+            matches,
+            audit,
+        )
+
+    def test_writes_complete_schema_v2_candidate_tree(self):
+        fixture = self.fixture()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = export_full_candidate(
+                root,
+                source=fixture[0],
+                main_documents=fixture[1],
+                side_documents=fixture[2],
+                quest_summaries=fixture[3],
+                cutscenes=fixture[4],
+                matches=fixture[5],
+                audit=fixture[6],
+            )
+
+            for relative in (
+                "manifest.json",
+                "audit-report.json",
+                "main/manifest.json",
+                "side/manifest.json",
+                "quests/Q1.json",
+                "quests/Q900100.json",
+                "cutscenes/C100.json",
+                "matches/by-main/1.json",
+                "matches/by-side/S900100.json",
+                "search-index.json",
+                "downloads/all-main.json",
+                "downloads/all-main.md",
+                "downloads/all-side-summaries.json",
+                "downloads/all-side-summaries.md",
+                "downloads/all-side-screenplays.json",
+            ):
+                self.assertTrue((root / relative).is_file(), relative)
+            self.assertEqual(2, manifest["schemaVersion"])
+            self.assertEqual(633, manifest["counts"]["quests"])
+            self.assertEqual(22, manifest["main"]["storylineCount"])
+            self.assertEqual(1, manifest["side"]["storyCount"])
+
+    def test_exports_public_projections_without_private_source_material(self):
+        fixture = self.fixture()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            export_full_candidate(
+                root,
+                source=fixture[0],
+                main_documents=fixture[1],
+                side_documents=fixture[2],
+                quest_summaries=fixture[3],
+                cutscenes=fixture[4],
+                matches=fixture[5],
+                audit=fixture[6],
+            )
+
+            quest = json.loads(
+                (root / "quests" / "Q900100.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            self.assertEqual(
+                "event:/voice/guardian",
+                quest["evidence"][0]["soundEvent"],
+            )
+            published = "\n".join(
+                path.read_text(encoding="utf-8", errors="ignore")
+                for path in root.rglob("*")
+                if path.is_file()
+            )
+            self.assertIn("wide establishing shot", published)
+            for forbidden in (
+                r"D:\private\quest.bin",
+                r"D:\private\cutscene.bin",
+                "private prompt",
+                "private model response",
+                "private cutscene response",
+                "private summary prompt",
+                "private summary response",
+                r"D:\private\camera.bin",
+                "proxy.private",
+                "super-secret-token",
+                "rawBinaryOffset",
+            ):
+                self.assertNotIn(forbidden, published)
+
+
+class ExportTests(unittest.TestCase):
     def test_markdown_and_json_have_block_and_citation_parity(self):
         corpus = synthetic_corpus()
         storyline = corpus["storylines"][0]
