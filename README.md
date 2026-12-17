@@ -40,6 +40,24 @@ dotnet run --project src/LostArk.Archive.Cli -- inspect data1.lpk
 dotnet run --project src/LostArk.Archive.Cli -- inspect research/99JHRKRYZV4O6ZIX3DWD3DIWD.bnk
 ```
 
+Quest text export from an extracted game tree:
+
+```powershell
+dotnet run --project src/LostArk.Archive.Cli -- quest-export D:\lostark-extracted\EFGame `
+  --output quests.json `
+  --language both `
+  --scope all
+```
+
+The exporter uses current numeric quest `.loa` files as the quest set, then includes every
+`que.<quest-id>.*` row from `EFTable_GameMsg.db`. This captures titles, summaries, objectives,
+NPC conversations, balloons, pop-ups, choices, success/failure text, and Wwise sound event names.
+Use `--scope main` to keep inferred main-story paths from `EFTable_QuestMainGroup.db`; main-story
+membership is heuristic because raw LOA quest references do not identify relationship direction.
+Use `--language chinese` or `--language korean` for a single language and `--compact` for smaller JSON.
+For source safety, the output path must be outside the selected `EFGame` directory. Localization row
+counts represent merged localization keys, not the sum of physical rows across language tables.
+
 CLI patch:
 
 ```bash
@@ -176,3 +194,129 @@ export LOSTARK_GAME_ROOT="/path/to/Lost Ark"
 
 ## Other version support
 - If you'd like this tool to support other versions beyond the currently wired `NAEU` / `CN` / `KR` combinations, I would still need that version's LPK Blowfish/DB keys and a representative IPK folder layout. I don't have the capability to pull those on my own.
+
+## Story Explorer generation
+
+The schema-v2 Story Explorer exports the complete cinematic corpus:
+
+- 4,006 classified quests.
+- 631 main quests across 22 naturally ordered main movie screenplays.
+- 3,375 non-main quests, including 3,178 cited narrative summaries.
+- 1,775 side-story movie screenplays.
+- 1,034 cutscene shards, including all 415 confirmed cutscenes and 2,698
+  non-empty Chinese dialogue entries.
+- 39,342 explainable side-to-main matches. Only confirmed/high matches are
+  shown as default supplemental suggestions.
+
+The screenplay content removes gameplay instructions. Quest, cutscene, and
+supplement records remain available as references in the right-side panel.
+Every shot includes source provenance and character analysis; public Chinese
+names come from the CN character catalog.
+
+Install the pinned frontend dependencies once:
+
+```powershell
+npm --prefix apps/story-explorer ci
+```
+
+Run the complete source, generation, validation, build, production E2E,
+secret-scan, digest, attestation, and atomic-publication pipeline:
+
+```powershell
+npm run story:auto-full -- `
+  --input C:\Users\ADMIN\AppData\Local\Temp\claude-agent-tmp\lostark-quests-verified.json `
+  --efgame D:\lostark-extracted\EFGame `
+  --output apps\story-explorer\public\story-data `
+  --work-dir .story-work `
+  --cache-dir .story-cache
+```
+
+This command enriches the private source as
+`.story-work\story-sources.json`, generates the complete candidate, mounts it
+for frontend verification, and atomically promotes both
+`apps\story-explorer\public\story-data` and
+`apps\story-explorer\dist` only after every gate passes. A failed gate leaves
+the previous public and production trees unchanged.
+
+Successful output ends with:
+
+```text
+quests=4006 / 4006; main=631 / 631; storylines=22 / 22; nonMainClassified=3375 / 3375; candidate=true; promoted=true
+```
+
+### Resume and targeted invalidation
+
+Rerun the identical `story:auto-full` command after an interruption. Validated
+source, main, summary, screenplay, and match cache entries are reused; private
+work files are never promoted.
+
+To regenerate only main storyline 1 while reusing every unrelated cache:
+
+```powershell
+npm run story:auto-full -- `
+  --input C:\Users\ADMIN\AppData\Local\Temp\claude-agent-tmp\lostark-quests-verified.json `
+  --efgame D:\lostark-extracted\EFGame `
+  --output apps\story-explorer\public\story-data `
+  --work-dir .story-work `
+  --cache-dir .story-cache `
+  --invalidate main:1
+```
+
+To regenerate a side quest summary, its side screenplay, and its main-story
+matching together:
+
+```powershell
+npm run story:auto-full -- `
+  --input C:\Users\ADMIN\AppData\Local\Temp\claude-agent-tmp\lostark-quests-verified.json `
+  --efgame D:\lostark-extracted\EFGame `
+  --output apps\story-explorer\public\story-data `
+  --work-dir .story-work `
+  --cache-dir .story-cache `
+  --invalidate side-quest:105103 `
+  --invalidate side-story:S105103 `
+  --invalidate side-match:S105103
+```
+
+Supported full-pipeline invalidation prefixes are:
+
+- `main:<storyline-id>`
+- `side-quest:<quest-id>`
+- `side-story:<side-story-id>`
+- `side-match:<side-story-id>`
+
+Use `--no-cache` only when intentionally rebuilding every generated item.
+
+### Validation and local preview
+
+Validate existing schema-v2 artifacts without regeneration:
+
+```powershell
+npm run story:validate-full -- `
+  --source .story-work\story-sources.json `
+  --output apps\story-explorer\public\story-data
+```
+
+Build, run production-artifact E2E, and preview locally:
+
+```powershell
+npm --prefix apps/story-explorer test -- --run
+npm --prefix apps/story-explorer run typecheck
+npm --prefix apps/story-explorer run build
+npm --prefix apps/story-explorer run test:e2e
+npm --prefix apps/story-explorer run preview
+```
+
+Production `test:e2e` refuses fixture output and validates schema version 2,
+the exact 4,006/631/22/3,375 snapshot, every narrative summary, every side
+screenplay path, and evidence for every default supplement recommendation.
+The separate `test:e2e:fixtures:*` commands are only isolated frontend tests.
+
+GitHub Pages removes any committed release attestation before candidate
+checks, builds once with the repository project base, runs production E2E
+against those exact bytes, and creates a new schema-v2
+`publishable: true` attestation only after all measured gates pass.
+
+`.story-work/`, `.story-cache/`, raw source exports, credentials, raw
+responses, and local run reports are private. Never place them under
+`apps/story-explorer/public/` or `dist/`. Public JSON/Markdown, manifests,
+audits, and release attestations contain public projections only.

@@ -1,0 +1,11 @@
+{
+  "questId": 818001,
+  "title": "王室的船",
+  "inferredMainStory": true,
+  "fullArcCombination": [4, 19],
+  "referencedQuestIds": [],
+  "evidence": [
+    {"evidenceId":"Q818001:summary:01","questId":818001,"localizationKey":"QUEST_818001_SUMMARY_1","kind":"summary","rawChinese":"材料不断遗失，调查转向冰室中的可疑人物。","normalizedChinese":"材料不断遗失，调查转向冰室中的可疑人物。","explicitlyReferenced":true,"sourceOrder":1},
+    {"evidenceId":"Q818001:dialogue:01","questId":818001,"localizationKey":"QUEST_818001_DIALOGUE_1","kind":"dialogue","rawChinese":"制作船舶的材料经常遗失，我们无论如何也阻止不了。","normalizedChinese":"制作船舶的材料经常遗失，我们无论如何也阻止不了。","explicitlyReferenced":true,"sourceOrder":2}
+  ]
+}
