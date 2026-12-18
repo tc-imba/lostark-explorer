@@ -64,6 +64,38 @@ class NarrativeFilterTests(unittest.TestCase):
         self.assertEqual("narrative", result.destination)
         self.assertEqual("艾伦带着石板赶往边境。", result.retained_text_zh)
 
+    def test_forgotten_land_mixed_dialogue_drops_tutorial_lines(self):
+        result = classify_evidence(
+            evidence(
+                "dialogue",
+                "其他人已经……似乎太晚了。\n"
+                "接下来还会继续发生危险的事情。\n"
+                "下方的红色进度条是生命值标记，代表冒险家的健康状况。\n"
+                "一旦生命力全部衰竭，就会无法继续冒险。\n"
+                "我把恢复药放入快捷键中，请在危急时使用。",
+            )
+        )
+
+        self.assertEqual("narrative", result.destination)
+        self.assertEqual(
+            "其他人已经……似乎太晚了。\n接下来还会继续发生危险的事情。",
+            result.retained_text_zh,
+        )
+
+    def test_forgotten_land_map_tutorial_is_gameplay_only(self):
+        for text in (
+            (
+                "按键打开扩展地图。\n"
+                "通过地图可以查看当前所在位置与附近地形。"
+            ),
+            "安装炸弹后，将显示即将爆炸的破坏区域。",
+            "按查看技能窗口。",
+        ):
+            with self.subTest(text=text):
+                result = classify_evidence(evidence("visual", text))
+                self.assertEqual("gameplay-only", result.destination)
+                self.assertEqual("", result.retained_text_zh)
+
     def test_common_menu_and_skill_instructions_are_gameplay_only(self):
         for text in (
             "点击可以打开公会菜单。\n申请加入适合你的公会吧！",
@@ -120,21 +152,21 @@ class NarrativeFilterTests(unittest.TestCase):
                 self.assertEqual("gameplay-only", result.destination)
                 self.assertEqual("", result.retained_text_zh)
 
-    def test_mixed_exported_rows_keep_only_cinematic_lines(self):
-        result = classify_evidence(
-            evidence(
-                "dialogue",
+    def test_system_tutorial_dialogue_is_entirely_excluded(self):
+        for text in (
+            (
                 "你好，冒险家。\n"
                 "骑着马按下可以施放移动技能，千万记住了。\n"
-                "来挑选一匹满意的马吧。",
-            )
-        )
-
-        self.assertEqual("narrative", result.destination)
-        self.assertEqual(
-            "你好，冒险家。\n来挑选一匹满意的马吧。",
-            result.retained_text_zh,
-        )
+                "来挑选一匹满意的马吧。"
+            ),
+            "我记得内尔在传送点前面。\n你找他问问石板的消息吧！",
+            "如果善用特性技能，可以更好地制服库高。",
+            "把马登记到坐骑保管箱和快捷栏里。",
+        ):
+            with self.subTest(text=text):
+                result = classify_evidence(evidence("dialogue", text))
+                self.assertEqual("gameplay-only", result.destination)
+                self.assertEqual("", result.retained_text_zh)
 
     def test_quest_completion_targets_remain_reference_only(self):
         result = classify_evidence(

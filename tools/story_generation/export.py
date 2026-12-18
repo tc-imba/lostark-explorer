@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -11,10 +12,29 @@ import tempfile
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Iterator
 
+from tools.story_publication import (
+    atomic_promote_many as _shared_atomic_promote_many,
+    publication_release_lock_path as _shared_publication_release_lock_path,
+    repository_release_lock as _shared_repository_release_lock,
+)
+from tools.video_dataset import (
+    SHOT_VIDEO_ALIGNMENT_SCHEMA_VERSION,
+    VIDEO_SEGMENTS_SCHEMA_VERSION,
+)
+from tools.video_dataset.contracts import (
+    USAGE_VALUES,
+    validate_alignments,
+    validate_catalog,
+    validate_generation_records,
+    validate_segments,
+)
+from tools.video_dataset.paths import canonical_reference_frame_path
+
 from .cache import canonical_json_bytes
+from .chronology_audit import audit_chronology
 from .screenplay import render_block_text
 
 
@@ -245,6 +265,37 @@ def _side_quest_title(quest: dict[str, Any]) -> str:
     return f"任务 {quest['questId']}"
 
 
+def _require_canonical_side_match_targets(
+    matches: dict[str, list[dict[str, Any]]],
+    *,
+    canonical_storyline_ids: set[str] | None,
+) -> None:
+    for values in matches.values():
+        for match in values:
+            target = match.get("target") or {}
+            storyline_id = str(
+                target.get("storylineId")
+                or target.get("storyline_id")
+                or ""
+            ).strip()
+            if not storyline_id:
+                raise ValueError(
+                    "side match target must reference a canonical main "
+                    "storyline, got missing storylineId"
+                )
+            if (
+                storyline_id == "0"
+                or (
+                    canonical_storyline_ids is not None
+                    and storyline_id not in canonical_storyline_ids
+                )
+            ):
+                raise ValueError(
+                    "side match target must reference a canonical main "
+                    f"storyline, got {storyline_id}"
+                )
+
+
 def export_side_candidate(
     root: str | Path,
     *,
@@ -267,6 +318,16 @@ def export_side_candidate(
         str(side_story_id): [_jsonable(item) for item in values]
         for side_story_id, values in matches.items()
     }
+    canonical_storyline_ids = set(main_document_digests or {})
+    if not canonical_storyline_ids:
+        canonical_storyline_ids = {
+            str(item["storylineId"])
+            for item in corpus.get("storylines") or []
+        }
+    _require_canonical_side_match_targets(
+        normalized_matches,
+        canonical_storyline_ids=canonical_storyline_ids or None,
+    )
     quest_to_stories: dict[int, list[str]] = {}
     manifest_stories = []
     ordered_documents = [
@@ -654,24 +715,48 @@ def export_main_candidate(
     corpus: dict[str, Any],
     documents: dict[str, dict[str, Any]],
     audit: dict[str, Any],
+    *,
+    chronology_audit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Write main-v2 artifacts without changing any v1 public files."""
     output = Path(root)
+    prologue_declared = "prologues" in corpus
+    chapter_definitions = (
+        [
+            (definition, "prologue")
+            for definition in corpus.get("prologues") or []
+        ]
+        if prologue_declared
+        else []
+    ) + [
+        (definition, "main" if prologue_declared else None)
+        for definition in corpus.get("storylines") or []
+    ]
     ordered_definitions = sorted(
         (
-            storyline
-            for storyline in corpus.get("storylines") or []
-            if storyline["storylineId"] in documents
+            (definition, chapter_type)
+            for definition, chapter_type in chapter_definitions
+            if str(definition["storylineId"]) in documents
         ),
         key=lambda item: tuple(
-            int(part) for part in str(item["storylineId"]).split("+")
+            int(part)
+            for part in str(item[0]["storylineId"]).split("+")
         ),
     )
-    ordered_documents = [
-        documents[item["storylineId"]] for item in ordered_definitions
-    ]
+    ordered_documents: list[dict[str, Any]] = []
     manifest_storylines = []
-    for definition, document in zip(ordered_definitions, ordered_documents):
+    for definition, chapter_type in ordered_definitions:
+        raw_document = documents[str(definition["storylineId"])]
+        storyline_metadata = dict(raw_document.get("storyline") or {})
+        if chapter_type is None:
+            storyline_metadata.pop("chapterType", None)
+        else:
+            storyline_metadata["chapterType"] = chapter_type
+        document = {
+            **raw_document,
+            "storyline": storyline_metadata,
+        }
+        ordered_documents.append(document)
         slug = str(
             definition.get("slug")
             or str(definition["storylineId"]).replace("+", "-")
@@ -685,20 +770,21 @@ def export_main_candidate(
             output / markdown_path,
             render_main_story_markdown(document),
         )
-        manifest_storylines.append(
-            {
-                "storylineId": str(definition["storylineId"]),
-                "groupIds": list(definition.get("groupIds") or []),
-                "slug": slug,
-                "displayTitle": document["storyline"]["displayTitle"],
-                "questCount": len(document.get("questIds") or []),
-                "questIds": list(document.get("questIds") or []),
-                "cutsceneCount": len(document.get("cutsceneIds") or []),
-                "storyPath": story_path,
-                "jsonPath": json_path,
-                "markdownPath": markdown_path,
-            }
-        )
+        manifest_entry = {
+            "storylineId": str(definition["storylineId"]),
+            "groupIds": list(definition.get("groupIds") or []),
+            "slug": slug,
+            "displayTitle": document["storyline"]["displayTitle"],
+            "questCount": len(document.get("questIds") or []),
+            "questIds": list(document.get("questIds") or []),
+            "cutsceneCount": len(document.get("cutsceneIds") or []),
+            "storyPath": story_path,
+            "jsonPath": json_path,
+            "markdownPath": markdown_path,
+        }
+        if chapter_type is not None:
+            manifest_entry["chapterType"] = chapter_type
+        manifest_storylines.append(manifest_entry)
 
     all_json = {
         "schemaVersion": 2,
@@ -714,16 +800,37 @@ def export_main_candidate(
     _write_json(output / "downloads" / "all-main.json", all_json)
     _write_text(output / "downloads" / "all-main.md", all_markdown)
     _write_json(output / "main" / "audit-report.json", audit)
+    chronology_report = (
+        chronology_audit
+        if chronology_audit is not None
+        else audit_chronology(documents, {})
+    )
+    _write_json(
+        output / "main" / "chronology-audit.json",
+        chronology_report,
+    )
+    totals = {
+        "mainQuests": audit["coverage"]["mainQuests"],
+        "mainStorylines": audit["coverage"]["mainStorylines"],
+    }
+    if prologue_declared:
+        exported_prologue_count = sum(
+            entry.get("chapterType") == "prologue"
+            for entry in manifest_storylines
+        )
+        totals["prologueChapters"] = audit["coverage"].get(
+            "prologueChapters",
+            f"{exported_prologue_count} / "
+            f"{len(corpus.get('prologues') or [])}",
+        )
     manifest = {
         "schemaVersion": 2,
         "sourceDigest": corpus.get("sourceDigest"),
         "generator": "deterministic-main-v2",
-        "totals": {
-            "mainQuests": audit["coverage"]["mainQuests"],
-            "mainStorylines": audit["coverage"]["mainStorylines"],
-        },
+        "totals": totals,
         "artifacts": {
             "auditReportPath": "main/audit-report.json",
+            "chronologyAuditPath": "main/chronology-audit.json",
             "allJsonPath": "downloads/all-main.json",
             "allMarkdownPath": "downloads/all-main.md",
         },
@@ -1078,6 +1185,868 @@ def _cinematic_search_results(
     return results
 
 
+def _safe_video_relative_path(value: Any) -> PurePosixPath | None:
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > 2_048
+        or any(character in value for character in "%\\?#")
+        or any(
+            ord(character) < 0x20 or ord(character) == 0x7F
+            for character in value
+        )
+    ):
+        return None
+    relative = PurePosixPath(value)
+    if (
+        relative.is_absolute()
+        or relative.as_posix() != value
+        or not relative.parts
+        or any(
+            part in {".", ".."} or ":" in part
+            for part in relative.parts
+        )
+    ):
+        return None
+    return relative
+
+
+def _existing_video_file(
+    video_root: Path,
+    relative: PurePosixPath,
+) -> Path | None:
+    try:
+        resolved_root = video_root.resolve(strict=True)
+        candidate = video_root.joinpath(*relative.parts).resolve(
+            strict=True
+        )
+    except (OSError, RuntimeError):
+        return None
+    if (
+        resolved_root not in candidate.parents
+        or not candidate.is_file()
+    ):
+        return None
+    return candidate
+
+
+_MAX_VIDEO_DURATION_MS = 7 * 24 * 60 * 60 * 1_000
+_STORY_SNAPSHOT_DIGEST_PATTERN = re.compile(
+    r"sha256:[0-9a-f]{64}\Z"
+)
+
+
+def _bounded_video_string(value: Any, maximum: int) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and len(value) <= maximum
+    )
+
+
+def _video_catalog_contract(
+    catalog_path: Path,
+) -> tuple[set[str], dict[str, dict[str, int]]] | None:
+    try:
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if (
+        not isinstance(catalog, dict)
+        or catalog.get("schemaVersion") != 1
+        or not isinstance(catalog.get("videos"), list)
+        or not catalog["videos"]
+        or len(catalog["videos"]) > 10_000
+        or validate_catalog(catalog)
+    ):
+        return None
+    video_ids: set[str] = set()
+    video_index: dict[str, dict[str, int]] = {}
+    for video in catalog["videos"]:
+        if not isinstance(video, dict):
+            return None
+        video_id = video.get("videoId")
+        safe_video_id = _safe_video_relative_path(video_id)
+        if (
+            not _bounded_video_string(video_id, 256)
+            or not video_id.strip()
+            or safe_video_id is None
+            or len(safe_video_id.parts) != 1
+            or video_id in video_ids
+        ):
+            return None
+        relative_path = _safe_video_relative_path(
+            video.get("relativePath")
+        )
+        if (
+            relative_path is None
+            or relative_path.suffix.casefold() != ".mp4"
+        ):
+            return None
+        for field in ("displayName", "title"):
+            value = video.get(field)
+            if value is not None and not _bounded_video_string(
+                value,
+                512,
+            ):
+                return None
+        duration_ms = video.get("durationMs")
+        if (
+            type(duration_ms) is not int
+            or duration_ms < 0
+            or duration_ms > _MAX_VIDEO_DURATION_MS
+        ):
+            return None
+        video_ids.add(video_id)
+        video_index[video_id] = {"durationMs": duration_ms}
+    return video_ids, video_index
+
+
+def _video_segment_contract(
+    segment_rows: list[dict[str, Any]],
+    *,
+    video_index: dict[str, dict[str, int]],
+) -> dict[str, dict[str, Any]] | None:
+    segment_index: dict[str, dict[str, Any]] = {}
+    segments_by_video: dict[str, list[dict[str, Any]]] = {}
+    for row in segment_rows:
+        if (
+            not isinstance(row, dict)
+            or row.get("schemaVersion")
+            != VIDEO_SEGMENTS_SCHEMA_VERSION
+        ):
+            return None
+        segment_id = row.get("segmentId")
+        video_id = row.get("videoId")
+        start_ms = row.get("startMs")
+        end_ms = row.get("endMs")
+        usage = row.get("usage")
+        frame_paths = row.get("referenceFramePaths")
+        if (
+            not _bounded_video_string(segment_id, 256)
+            or not segment_id.isascii()
+            or any(
+                not (
+                    character.isalnum()
+                    or character in "._-"
+                )
+                for character in segment_id
+            )
+            or segment_id in segment_index
+            or not _bounded_video_string(video_id, 256)
+            or video_id not in video_index
+            or type(start_ms) is not int
+            or type(end_ms) is not int
+            or start_ms < 0
+            or end_ms <= start_ms
+            or end_ms > video_index[video_id]["durationMs"]
+            or usage not in USAGE_VALUES
+            or not isinstance(frame_paths, list)
+            or len(frame_paths) > 20
+        ):
+            return None
+        canonical_frames: list[str] = []
+        for frame_path in frame_paths:
+            relative = canonical_reference_frame_path(frame_path)
+            if relative is None:
+                return None
+            canonical_frames.append(relative.as_posix())
+        if len(set(canonical_frames)) != len(canonical_frames):
+            return None
+        candidate = {
+            "videoId": video_id,
+            "startMs": start_ms,
+            "endMs": end_ms,
+            "usage": usage,
+            "referenceFramePaths": canonical_frames,
+        }
+        segment_index[segment_id] = candidate
+        segments_by_video.setdefault(video_id, []).append(
+            {
+                "segmentId": segment_id,
+                "startMs": start_ms,
+                "endMs": end_ms,
+                "usage": usage,
+            }
+        )
+    for video_id, segments in segments_by_video.items():
+        segments.sort(
+            key=lambda item: (
+                item["startMs"],
+                item["endMs"],
+                item["segmentId"],
+            )
+        )
+        if validate_segments(
+            {
+                "schemaVersion": VIDEO_SEGMENTS_SCHEMA_VERSION,
+                "videoId": video_id,
+                "durationMs": video_index[video_id]["durationMs"],
+                "segments": segments,
+            }
+        ):
+            return None
+    return segment_index
+
+
+def _video_manifest_story_snapshot_digest(
+    output: Path,
+) -> str | None:
+    try:
+        manifest = json.loads(
+            (output / "video" / "manifest.json").read_text(
+                encoding="utf-8"
+            )
+        )
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    digest = manifest.get("storySnapshotDigest")
+    if (
+        not isinstance(digest, str)
+        or not _STORY_SNAPSHOT_DIGEST_PATTERN.fullmatch(digest)
+    ):
+        return None
+    return digest
+
+
+def _story_snapshot_digest(output: Path) -> str | None:
+    main_manifest_relative = PurePosixPath("main/manifest.json")
+    alignment_relative = PurePosixPath(
+        "video/shot-video-alignments.jsonl"
+    )
+    main_manifest_path = _existing_video_file(
+        output,
+        main_manifest_relative,
+    )
+    alignment_path = _existing_video_file(output, alignment_relative)
+    if main_manifest_path is None or alignment_path is None:
+        return None
+    try:
+        main_manifest_payload = main_manifest_path.read_bytes()
+        main_manifest = json.loads(main_manifest_payload)
+    except (OSError, UnicodeError, ValueError):
+        return None
+    if not isinstance(main_manifest, dict):
+        return None
+    raw_entries = main_manifest.get("storylines")
+    if not isinstance(raw_entries, list):
+        return None
+    entries: list[tuple[str, str, bytes]] = []
+    seen_storyline_ids: set[str] = set()
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            return None
+        storyline_id = entry.get("storylineId")
+        story_path_value = entry.get("storyPath")
+        story_relative = _safe_video_relative_path(story_path_value)
+        if (
+            not isinstance(storyline_id, str)
+            or not storyline_id
+            or storyline_id in seen_storyline_ids
+            or story_relative is None
+        ):
+            return None
+        story_path = _existing_video_file(output, story_relative)
+        if story_path is None:
+            return None
+        try:
+            story_payload = story_path.read_bytes()
+            story_document = json.loads(story_payload)
+        except (OSError, UnicodeError, ValueError):
+            return None
+        storyline = (
+            story_document.get("storyline")
+            if isinstance(story_document, dict)
+            else None
+        )
+        if (
+            not isinstance(storyline, dict)
+            or storyline.get("storylineId") != storyline_id
+        ):
+            return None
+        seen_storyline_ids.add(storyline_id)
+        entries.append(
+            (storyline_id, story_relative.as_posix(), story_payload)
+        )
+    entries.sort(key=lambda item: _full_story_sort_key(item[0]))
+    try:
+        alignment_payload = alignment_path.read_bytes()
+    except OSError:
+        return None
+    snapshot_entries = [
+        ("main/manifest.json", main_manifest_payload),
+        *[
+            (story_path, story_payload)
+            for _, story_path, story_payload in entries
+        ],
+        ("video/shot-video-alignments.jsonl", alignment_payload),
+    ]
+    digest = hashlib.sha256()
+    for relative_text, payload in snapshot_entries:
+        encoded_path = relative_text.encode("utf-8")
+        digest.update(len(encoded_path).to_bytes(8, "big"))
+        digest.update(encoded_path)
+        digest.update(b"\x01")
+        digest.update(len(payload).to_bytes(8, "big"))
+        digest.update(payload)
+    return f"sha256:{digest.hexdigest()}"
+
+
+def _candidate_story_authority(
+    output: Path,
+) -> tuple[dict[str, str], int] | None:
+    main_manifest_path = _existing_video_file(
+        output,
+        PurePosixPath("main/manifest.json"),
+    )
+    if main_manifest_path is None:
+        return None
+    try:
+        main_manifest = json.loads(
+            main_manifest_path.read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeError, ValueError):
+        return None
+    raw_entries = (
+        main_manifest.get("storylines")
+        if isinstance(main_manifest, dict)
+        else None
+    )
+    if not isinstance(raw_entries, list):
+        return None
+    shot_storylines: dict[str, str] = {}
+    seen_storyline_ids: set[str] = set()
+    for entry in raw_entries:
+        if not isinstance(entry, dict):
+            return None
+        storyline_id = entry.get("storylineId")
+        relative = _safe_video_relative_path(entry.get("storyPath"))
+        if (
+            not _bounded_video_string(storyline_id, 256)
+            or storyline_id in seen_storyline_ids
+            or relative is None
+        ):
+            return None
+        story_path = _existing_video_file(output, relative)
+        if story_path is None:
+            return None
+        try:
+            story = json.loads(story_path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, ValueError):
+            return None
+        storyline = (
+            story.get("storyline")
+            if isinstance(story, dict)
+            else None
+        )
+        scenes = story.get("scenes") if isinstance(story, dict) else None
+        if (
+            not isinstance(storyline, dict)
+            or storyline.get("storylineId") != storyline_id
+            or not isinstance(scenes, list)
+        ):
+            return None
+        seen_storyline_ids.add(storyline_id)
+        for scene in scenes:
+            shots = scene.get("shots") if isinstance(scene, dict) else None
+            if not isinstance(shots, list):
+                return None
+            for shot in shots:
+                shot_id = (
+                    shot.get("shotId")
+                    if isinstance(shot, dict)
+                    else None
+                )
+                if (
+                    not _bounded_video_string(shot_id, 256)
+                    or not shot_id.isascii()
+                    or any(
+                        not (
+                            character.isalnum()
+                            or character in "._-"
+                        )
+                        for character in shot_id
+                    )
+                    or shot_id in shot_storylines
+                ):
+                    return None
+                shot_storylines[shot_id] = storyline_id
+    return shot_storylines, len(seen_storyline_ids)
+
+
+def _canonical_video_reference(
+    reference: Any,
+) -> tuple[Any, ...] | None:
+    if not isinstance(reference, dict):
+        return None
+    frame_paths = reference.get("referenceFramePaths")
+    if not isinstance(frame_paths, list):
+        return None
+    canonical_frames: list[str] = []
+    for frame_path in frame_paths:
+        relative = canonical_reference_frame_path(frame_path)
+        if relative is None:
+            return None
+        canonical_frames.append(relative.as_posix())
+    confidence = reference.get("confidence")
+    if type(confidence) not in {int, float}:
+        return None
+    return (
+        reference.get("videoId"),
+        reference.get("segmentId"),
+        reference.get("startMs"),
+        reference.get("endMs"),
+        float(confidence),
+        reference.get("status"),
+        reference.get("reviewStatus"),
+        reference.get("usage"),
+        tuple(sorted(canonical_frames)),
+    )
+
+
+def _video_shard_is_valid(
+    video_root: Path,
+    shard: Any,
+    *,
+    expected_shot_id: str,
+    catalog_video_ids: set[str],
+    frame_cache: dict[str, bool],
+) -> bool:
+    if (
+        not isinstance(shard, dict)
+        or shard.get("schemaVersion") != 1
+        or shard.get("shotId") != expected_shot_id
+        or shard.get("videoStatus") not in {"available", "missing"}
+        or shard.get("reviewStatus") not in {"reviewed", "unreviewed"}
+    ):
+        return False
+    references = shard.get("videoReferences")
+    if (
+        not isinstance(references, list)
+        or len(references) > 100
+    ):
+        return False
+    if (shard["videoStatus"] == "available") != bool(references):
+        return False
+    reference_review_statuses: list[str] = []
+    for reference in references:
+        if not isinstance(reference, dict):
+            return False
+        video_id = reference.get("videoId")
+        segment_id = reference.get("segmentId")
+        start_ms = reference.get("startMs")
+        end_ms = reference.get("endMs")
+        confidence = reference.get("confidence")
+        frame_paths = reference.get("referenceFramePaths")
+        if (
+            not _bounded_video_string(video_id, 256)
+            or video_id not in catalog_video_ids
+            or not _bounded_video_string(segment_id, 256)
+            or type(start_ms) is not int
+            or start_ms < 0
+            or start_ms > _MAX_VIDEO_DURATION_MS
+            or type(end_ms) is not int
+            or end_ms < 1
+            or end_ms > _MAX_VIDEO_DURATION_MS
+            or end_ms <= start_ms
+            or type(confidence) not in {int, float}
+            or not math.isfinite(float(confidence))
+            or confidence < 0
+            or confidence > 1
+            or reference.get("status")
+            not in {"high-confidence", "candidate", "unresolved"}
+            or reference.get("reviewStatus")
+            not in {"reviewed", "unreviewed"}
+            or reference.get("usage") != "usable"
+            or not isinstance(frame_paths, list)
+            or len(frame_paths) > 20
+        ):
+            return False
+        expected_status = (
+            "high-confidence"
+            if confidence >= 0.90
+            else "candidate"
+            if confidence >= 0.65
+            else "unresolved"
+        )
+        if reference["status"] != expected_status:
+            return False
+        reference_review_statuses.append(
+            reference["reviewStatus"]
+        )
+        for frame_path in frame_paths:
+            relative = canonical_reference_frame_path(frame_path)
+            if relative is None:
+                return False
+            cache_key = relative.as_posix()
+            exists = frame_cache.get(cache_key)
+            if exists is None:
+                exists = (
+                    _existing_video_file(video_root, relative) is not None
+                )
+                frame_cache[cache_key] = exists
+            if not exists:
+                return False
+    expected_review_status = (
+        "reviewed"
+        if references
+        and all(
+            value == "reviewed"
+            for value in reference_review_statuses
+        )
+        else "unreviewed"
+    )
+    if shard["reviewStatus"] != expected_review_status:
+        return False
+    return True
+
+
+def _video_jsonl_rows(path: Path) -> list[dict[str, Any]] | None:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return None
+    rows: list[dict[str, Any]] = []
+    for line in lines:
+        if not line.strip():
+            return None
+        try:
+            row = json.loads(line)
+        except ValueError:
+            return None
+        if not isinstance(row, dict):
+            return None
+        rows.append(row)
+    return rows
+
+
+def _video_dataset_is_available(
+    output: Path,
+    *,
+    expected_story_snapshot_digest: str | None = None,
+) -> bool:
+    video_root = output / "video"
+    manifest_path = video_root / "manifest.json"
+    if not manifest_path.is_file():
+        return False
+    try:
+        video_manifest = json.loads(
+            manifest_path.read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeError, ValueError):
+        return False
+    if (
+        not isinstance(video_manifest, dict)
+        or type(video_manifest.get("schemaVersion")) is not int
+        or video_manifest["schemaVersion"] != 1
+    ):
+        return False
+    manifest_story_snapshot_digest = video_manifest.get(
+        "storySnapshotDigest"
+    )
+    if (
+        not isinstance(manifest_story_snapshot_digest, str)
+        or not _STORY_SNAPSHOT_DIGEST_PATTERN.fullmatch(
+            manifest_story_snapshot_digest
+        )
+    ):
+        return False
+    if (
+        expected_story_snapshot_digest is not None
+        and (
+            not _STORY_SNAPSHOT_DIGEST_PATTERN.fullmatch(
+                expected_story_snapshot_digest
+            )
+            or manifest_story_snapshot_digest
+            != expected_story_snapshot_digest
+        )
+    ):
+        return False
+
+    counts: dict[str, int] = {}
+    for field in (
+        "storylineCount",
+        "segmentCount",
+        "generationRecordCount",
+        "alignmentCount",
+    ):
+        value = video_manifest.get(field)
+        if type(value) is not int or value < 0:
+            return False
+        counts[field] = value
+
+    dependency_paths: dict[str, Path] = {}
+    for field in (
+        "catalogPath",
+        "segmentDatasetPath",
+        "generationDatasetPath",
+        "alignmentDatasetPath",
+    ):
+        relative = _safe_video_relative_path(video_manifest.get(field))
+        if relative is None:
+            return False
+        dependency_path = _existing_video_file(video_root, relative)
+        if dependency_path is None:
+            return False
+        dependency_paths[field] = dependency_path
+    catalog_contract = _video_catalog_contract(
+        dependency_paths["catalogPath"]
+    )
+    if catalog_contract is None:
+        return False
+    catalog_video_ids, video_index = catalog_contract
+    segment_rows = _video_jsonl_rows(
+        dependency_paths["segmentDatasetPath"]
+    )
+    generation_rows = _video_jsonl_rows(
+        dependency_paths["generationDatasetPath"]
+    )
+    alignment_rows = _video_jsonl_rows(
+        dependency_paths["alignmentDatasetPath"]
+    )
+    if (
+        segment_rows is None
+        or generation_rows is None
+        or alignment_rows is None
+        or len(segment_rows) != counts["segmentCount"]
+        or len(generation_rows) != counts["generationRecordCount"]
+        or len(alignment_rows) != counts["alignmentCount"]
+    ):
+        return False
+    story_authority = _candidate_story_authority(output)
+    if story_authority is None:
+        return False
+    shot_storylines, storyline_count = story_authority
+    if storyline_count != counts["storylineCount"]:
+        return False
+    generation_by_shot: dict[str, dict[str, Any]] = {}
+    for row in generation_rows:
+        shot_id = row.get("shotId")
+        storyline_id = row.get("storylineId")
+        if (
+            not isinstance(shot_id, str)
+            or not shot_id
+            or not shot_id.isascii()
+            or any(
+                not (
+                    character.isalnum()
+                    or character in "._-"
+                )
+                for character in shot_id
+            )
+            or shot_id in generation_by_shot
+            or not isinstance(row.get("videoReferences"), list)
+            or not _bounded_video_string(storyline_id, 256)
+            or not storyline_id.strip()
+            or shot_storylines.get(shot_id) != storyline_id
+        ):
+            return False
+        generation_by_shot[shot_id] = row
+    if set(generation_by_shot) != set(shot_storylines):
+        return False
+    segment_index = _video_segment_contract(
+        segment_rows,
+        video_index=video_index,
+    )
+    if segment_index is None:
+        return False
+    if validate_alignments(
+        {
+            "schemaVersion": SHOT_VIDEO_ALIGNMENT_SCHEMA_VERSION,
+            "alignments": alignment_rows,
+        },
+        known_shot_ids=set(shot_storylines),
+        video_index=video_index,
+        segment_index=segment_index,
+    ):
+        return False
+    if validate_generation_records(
+        generation_rows,
+        known_shot_ids=set(shot_storylines),
+        video_index=video_index,
+        segment_index=segment_index,
+    ):
+        return False
+
+    def reference_matches_segment(
+        normalized: tuple[Any, ...],
+    ) -> bool:
+        segment = segment_index.get(normalized[1])
+        return (
+            segment is not None
+            and normalized[0] == segment["videoId"]
+            and normalized[2] == segment["startMs"]
+            and normalized[3] == segment["endMs"]
+            and normalized[7] == segment["usage"]
+            and normalized[8]
+            == tuple(sorted(segment["referenceFramePaths"]))
+        )
+
+    frame_cache: dict[str, bool] = {}
+
+    def referenced_frames_exist(
+        normalized: tuple[Any, ...],
+    ) -> bool:
+        for relative_text in normalized[8]:
+            exists = frame_cache.get(relative_text)
+            if exists is None:
+                relative = canonical_reference_frame_path(
+                    relative_text
+                )
+                exists = (
+                    relative is not None
+                    and _existing_video_file(video_root, relative)
+                    is not None
+                )
+                frame_cache[relative_text] = exists
+            if not exists:
+                return False
+        return True
+
+    alignment_references_by_shot: dict[
+        str, list[tuple[Any, ...]]
+    ] = {}
+    for row in alignment_rows:
+        normalized = _canonical_video_reference(row)
+        shot_id = row.get("shotId")
+        if (
+            normalized is None
+            or not isinstance(shot_id, str)
+            or not reference_matches_segment(normalized)
+            or not referenced_frames_exist(normalized)
+        ):
+            return False
+        if normalized[7] == "usable":
+            alignment_references_by_shot.setdefault(
+                shot_id,
+                [],
+            ).append(normalized)
+
+    generation_references_by_shot: dict[
+        str, list[tuple[Any, ...]]
+    ] = {}
+    for shot_id, row in generation_by_shot.items():
+        normalized_references: list[tuple[Any, ...]] = []
+        for reference in row["videoReferences"]:
+            normalized = _canonical_video_reference(reference)
+            if (
+                normalized is None
+                or not reference_matches_segment(normalized)
+                or not referenced_frames_exist(normalized)
+            ):
+                return False
+            normalized_references.append(normalized)
+        generation_references_by_shot[shot_id] = (
+            normalized_references
+        )
+    for shot_id in shot_storylines:
+        if sorted(
+            alignment_references_by_shot.get(shot_id, [])
+        ) != sorted(
+            generation_references_by_shot.get(shot_id, [])
+        ):
+            return False
+
+    template_value = video_manifest.get("byShotPathTemplate")
+    if (
+        not isinstance(template_value, str)
+        or template_value.count("{shotId}") != 1
+    ):
+        return False
+    template = _safe_video_relative_path(template_value)
+    if (
+        template is None
+        or "{shotId}" not in template.name
+        or "{" in template.name.replace("{shotId}", "")
+        or "}" in template.name.replace("{shotId}", "")
+    ):
+        return False
+    sample = _safe_video_relative_path(
+        template_value.replace("{shotId}", "sample-shot")
+    )
+    if sample is None:
+        return False
+    try:
+        resolved_root = video_root.resolve(strict=True)
+        shard_root = video_root.joinpath(*sample.parts).parent.resolve(
+            strict=True
+        )
+    except (OSError, RuntimeError):
+        return False
+    if (
+        resolved_root not in shard_root.parents
+        or not shard_root.is_dir()
+    ):
+        return False
+
+    prefix, suffix = template.name.split("{shotId}")
+    shard_shot_ids: set[str] = set()
+    try:
+        shard_paths = list(shard_root.iterdir())
+    except OSError:
+        return False
+    for shard_path in shard_paths:
+        name = shard_path.name
+        if (
+            not name.startswith(prefix)
+            or not name.endswith(suffix)
+            or len(name) <= len(prefix) + len(suffix)
+        ):
+            continue
+        try:
+            resolved_shard = shard_path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return False
+        if (
+            resolved_root not in resolved_shard.parents
+            or not resolved_shard.is_file()
+        ):
+            return False
+        shot_id_end = len(name) - len(suffix) if suffix else len(name)
+        expected_shot_id = name[len(prefix):shot_id_end]
+        try:
+            shard = json.loads(
+                resolved_shard.read_text(encoding="utf-8")
+            )
+        except (OSError, UnicodeError, ValueError):
+            return False
+        if not _video_shard_is_valid(
+            video_root,
+            shard,
+            expected_shot_id=expected_shot_id,
+            catalog_video_ids=catalog_video_ids,
+            frame_cache=frame_cache,
+        ):
+            return False
+        generation_row = generation_by_shot.get(expected_shot_id)
+        shard_references = [
+            _canonical_video_reference(reference)
+            for reference in shard["videoReferences"]
+        ]
+        generation_references = [
+            _canonical_video_reference(reference)
+            for reference in generation_row["videoReferences"]
+        ] if generation_row is not None else []
+        if (
+            generation_row is None
+            or shard["videoStatus"]
+            != generation_row.get("videoStatus")
+            or shard["reviewStatus"]
+            != generation_row.get("reviewStatus")
+            or any(
+                reference is None
+                for reference in shard_references
+            )
+            or sorted(shard_references)
+            != sorted(generation_references)
+        ):
+            return False
+        shard_shot_ids.add(expected_shot_id)
+    return shard_shot_ids == set(generation_by_shot)
+
+
 def export_full_candidate(
     root: str | Path,
     *,
@@ -1088,6 +2057,7 @@ def export_full_candidate(
     cutscenes: list[dict[str, Any]] | dict[str, dict[str, Any]],
     matches: dict[str, list[Any]],
     audit: dict[str, Any],
+    chronology_audit: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Export one complete schema-v2 tree using only public projections."""
     output = Path(root)
@@ -1114,10 +2084,43 @@ def export_full_candidate(
         main_map[key]
         for key in sorted(main_map, key=_full_story_sort_key)
     ]
+    prologue_declared = "prologues" in source
+    if prologue_declared:
+        ordered_prologues = [
+            document
+            for document in ordered_main
+            if (document.get("storyline") or {}).get("chapterType")
+            == "prologue"
+        ]
+        ordered_canonical_main = [
+            document
+            for document in ordered_main
+            if (document.get("storyline") or {}).get("chapterType")
+            != "prologue"
+        ]
+    else:
+        ordered_prologues = []
+        ordered_canonical_main = ordered_main
     ordered_side = [
         side_map[key]
         for key in sorted(side_map, key=_full_story_sort_key)
     ]
+    normalized_matches = {
+        str(side_story_id): [
+            _public_nested_projection(item) for item in values
+        ]
+        for side_story_id, values in matches.items()
+    }
+    _require_canonical_side_match_targets(
+        normalized_matches,
+        canonical_storyline_ids={
+            str(
+                (document.get("storyline") or {}).get("storylineId")
+                or ""
+            )
+            for document in ordered_canonical_main
+        },
+    )
 
     main_corpus = {
         "schemaVersion": 2,
@@ -1127,22 +2130,25 @@ def export_full_candidate(
                 **dict(document.get("storyline") or {}),
                 "questIds": list(document.get("questIds") or []),
             }
-            for document in ordered_main
+            for document in ordered_canonical_main
         ],
     }
+    if prologue_declared:
+        main_corpus["prologues"] = [
+            {
+                **dict(document.get("storyline") or {}),
+                "questIds": list(document.get("questIds") or []),
+            }
+            for document in ordered_prologues
+        ]
     main_manifest = export_main_candidate(
         output,
         main_corpus,
         main_map,
         audit,
+        chronology_audit=chronology_audit,
     )
 
-    normalized_matches = {
-        str(side_story_id): [
-            _public_nested_projection(item) for item in values
-        ]
-        for side_story_id, values in matches.items()
-    }
     quest_to_side_stories: dict[int, list[str]] = {}
     side_entries: list[dict[str, Any]] = []
     by_main: dict[str, list[dict[str, Any]]] = {}
@@ -1215,7 +2221,7 @@ def export_full_candidate(
     main_digests = {
         str((document.get("storyline") or {}).get("storylineId") or ""):
         hashlib.sha256(canonical_json_bytes(document)).hexdigest()
-        for document in ordered_main
+        for document in ordered_canonical_main
     }
     side_manifest = {
         "schemaVersion": 2,
@@ -1321,6 +2327,44 @@ def export_full_candidate(
         for quest in source.get("quests") or []
         if isinstance(quest, dict)
     ]
+    counts = {
+        "quests": len(quest_shards),
+        "mainQuests": sum(value == "main" for value in classifications),
+        "nonMainQuests": sum(
+            value == "non-main" for value in classifications
+        ),
+        "mainStorylines": len(ordered_canonical_main),
+        "narrativeSideQuests": len(ordered_summaries),
+        "sideStories": len(ordered_side),
+        "cutscenes": len(cutscene_shards),
+        "matches": sum(
+            len(values) for values in normalized_matches.values()
+        ),
+    }
+    main_metadata = {
+        "manifestPath": "main/manifest.json",
+        "storylineCount": len(ordered_canonical_main),
+        "questCount": len(
+            {
+                int(quest_id)
+                for document in ordered_canonical_main
+                for quest_id in document.get("questIds") or []
+            }
+        ),
+    }
+    if prologue_declared:
+        counts.update(
+            {
+                "prologueChapters": len(ordered_prologues),
+                "mainChapters": len(ordered_main),
+            }
+        )
+        main_metadata.update(
+            {
+                "prologueCount": len(ordered_prologues),
+                "chapterCount": len(ordered_main),
+            }
+        )
     manifest = {
         "schemaVersion": 2,
         "generatedAtUtc": (
@@ -1329,31 +2373,8 @@ def export_full_candidate(
             or datetime.now(timezone.utc).isoformat()
         ),
         "sourceDigest": source.get("sourceDigest"),
-        "counts": {
-            "quests": len(quest_shards),
-            "mainQuests": sum(value == "main" for value in classifications),
-            "nonMainQuests": sum(
-                value == "non-main" for value in classifications
-            ),
-            "mainStorylines": len(ordered_main),
-            "narrativeSideQuests": len(ordered_summaries),
-            "sideStories": len(ordered_side),
-            "cutscenes": len(cutscene_shards),
-            "matches": sum(
-                len(values) for values in normalized_matches.values()
-            ),
-        },
-        "main": {
-            "manifestPath": "main/manifest.json",
-            "storylineCount": len(ordered_main),
-            "questCount": len(
-                {
-                    int(quest_id)
-                    for document in ordered_main
-                    for quest_id in document.get("questIds") or []
-                }
-            ),
-        },
+        "counts": counts,
+        "main": main_metadata,
         "side": {
             "manifestPath": "side/manifest.json",
             "storyCount": len(ordered_side),
@@ -1369,6 +2390,7 @@ def export_full_candidate(
             "matchBySideRoot": "matches/by-side",
             "searchIndexPath": "search-index.json",
             "auditReportPath": "audit-report.json",
+            "releaseAttestationPath": "release-attestation.json",
             "allMainJsonPath": "downloads/all-main.json",
             "allMainMarkdownPath": "downloads/all-main.md",
             "allSideSummariesJsonPath": "downloads/all-side-summaries.json",
@@ -1378,6 +2400,24 @@ def export_full_candidate(
             ),
         },
     }
+    if _video_dataset_is_available(output):
+        story_snapshot_digest = _video_manifest_story_snapshot_digest(
+            output
+        )
+        if (
+            story_snapshot_digest is None
+            or _story_snapshot_digest(output)
+            == story_snapshot_digest
+        ):
+            video_entry = {
+                "manifestPath": "video/manifest.json",
+                "available": True,
+            }
+            if story_snapshot_digest is not None:
+                video_entry["storySnapshotDigest"] = (
+                    story_snapshot_digest
+                )
+            manifest["video"] = video_entry
     _write_json(output / "manifest.json", manifest)
     return manifest
 
@@ -1643,65 +2683,12 @@ def atomic_promote_many(
     *,
     validate: Callable[[], None] | None = None,
 ) -> None:
-    resolved = [
-        (Path(staging).resolve(), Path(target).resolve())
-        for staging, target in promotions
-    ]
-    if not resolved:
-        raise ValueError("at least one promotion is required")
-    targets = [target for _, target in resolved]
-    if len(set(targets)) != len(targets):
-        raise ValueError("promotion targets must be unique")
-    for staging, target in resolved:
-        if staging == target or not staging.is_dir():
-            raise ValueError(
-                "staging must be an existing directory distinct from target"
-            )
-        target.parent.mkdir(parents=True, exist_ok=True)
-
-    backups = [
-        target.with_name(
-            f".{target.name}.backup-{os.getpid()}-{index}"
-        )
-        for index, (_, target) in enumerate(resolved)
-    ]
-    for (_, target), backup in zip(resolved, backups):
-        if backup.parent != target.parent:
-            raise ValueError("unsafe backup path")
-        if backup.exists():
-            shutil.rmtree(backup)
-
-    backed_up: list[tuple[Path, Path]] = []
-    promoted: list[tuple[Path, Path]] = []
-    try:
-        for (_, target), backup in zip(resolved, backups):
-            if target.exists():
-                os.replace(target, backup)
-                backed_up.append((target, backup))
-        for staging, target in resolved:
-            os.replace(staging, target)
-            promoted.append((staging, target))
-        if validate is not None:
-            validate()
-    except BaseException:
-        for staging, target in reversed(promoted):
-            if target.exists():
-                if staging.exists():
-                    shutil.rmtree(staging)
-                os.replace(target, staging)
-        for target, backup in reversed(backed_up):
-            if target.exists():
-                shutil.rmtree(target)
-            if backup.exists():
-                os.replace(backup, target)
-        raise
-    else:
-        for backup in backups:
-            if backup.exists():
-                try:
-                    shutil.rmtree(backup)
-                except OSError:
-                    pass
+    _shared_atomic_promote_many(
+        promotions,
+        validate=validate,
+        replace=os.replace,
+        rmtree=shutil.rmtree,
+    )
 
 
 def atomic_promote(staging: str | Path, target: str | Path) -> None:
@@ -1710,64 +2697,15 @@ def atomic_promote(staging: str | Path, target: str | Path) -> None:
 
 def publication_release_lock_path(
     public_root: str | Path,
-    dist_root: str | Path,
+    dist_root: str | Path | None = None,
 ) -> Path:
-    identity = canonical_json_bytes(
-        {
-            "distRoot": os.path.normcase(str(Path(dist_root).resolve())),
-            "publicRoot": os.path.normcase(str(Path(public_root).resolve())),
-        }
-    )
-    digest = hashlib.sha256(identity).hexdigest()
-    return (
-        Path(tempfile.gettempdir()).resolve()
-        / "lostark-explorer-release-locks"
-        / f"{digest}.lock"
+    return _shared_publication_release_lock_path(
+        public_root,
+        dist_root,
     )
 
 
 @contextmanager
 def repository_release_lock(path: str | Path) -> Iterator[None]:
-    lock_path = Path(path)
-    lock_path.parent.mkdir(parents=True, exist_ok=True)
-    handle = lock_path.open("a+b")
-    acquired = False
-    try:
-        handle.seek(0, os.SEEK_END)
-        if handle.tell() == 0:
-            handle.write(b"\0")
-            handle.flush()
-        handle.seek(0)
-        try:
-            if os.name == "nt":
-                import msvcrt
-
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(
-                    handle.fileno(),
-                    fcntl.LOCK_EX | fcntl.LOCK_NB,
-                )
-        except OSError as error:
-            raise RuntimeError(
-                "story release lock is already held"
-            ) from error
-        acquired = True
+    with _shared_repository_release_lock(path):
         yield
-    finally:
-        if acquired:
-            handle.seek(0)
-            try:
-                if os.name == "nt":
-                    import msvcrt
-
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-                else:
-                    import fcntl
-
-                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
-            except OSError:
-                pass
-        handle.close()

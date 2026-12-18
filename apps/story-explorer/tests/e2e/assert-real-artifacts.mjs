@@ -136,6 +136,33 @@ if (manifest) {
 
   const main = isObject(manifest.main) ? manifest.main : {};
   const side = isObject(manifest.side) ? manifest.side : {};
+  const rootDeclaresPrologue =
+    counts.prologueChapters !== undefined ||
+    counts.mainChapters !== undefined ||
+    main.prologueCount !== undefined ||
+    main.chapterCount !== undefined;
+  if (rootDeclaresPrologue) {
+    requireExact(
+      counts.prologueChapters,
+      1,
+      "manifest counts.prologueChapters",
+    );
+    requireExact(
+      counts.mainChapters,
+      23,
+      "manifest counts.mainChapters",
+    );
+    requireExact(
+      main.prologueCount,
+      1,
+      "manifest main.prologueCount",
+    );
+    requireExact(
+      main.chapterCount,
+      23,
+      "manifest main.chapterCount",
+    );
+  }
   const narrativeQuestCount = side.narrativeQuestCount;
   if (
     !Number.isInteger(narrativeQuestCount) ||
@@ -187,14 +214,20 @@ if (manifest) {
   const audit = readJson(
     String(artifacts.auditReportPath ?? "audit-report.json"),
   );
+  const auditCoverage = isObject(audit?.coverage) ? audit.coverage : {};
+  const auditDeclaresPrologue =
+    auditCoverage.prologueChapters !== undefined;
   if (audit) {
     requireSchema(audit, "audit report");
     if (audit.sourceDigest !== manifest.sourceDigest) {
       errors.push("manifest and audit sourceDigest values must match");
     }
-    const coverage = isObject(audit.coverage) ? audit.coverage : {};
+    const coverage = auditCoverage;
     const expectedCoverage = {
       quests: "4006 / 4006",
+      ...(rootDeclaresPrologue
+        ? { prologueChapters: "1 / 1" }
+        : {}),
       mainQuests: "631 / 631",
       mainStorylines: "22 / 22",
       classifiedNonMainQuests: "3375 / 3375",
@@ -261,6 +294,57 @@ if (manifest) {
   const mainEntries = Array.isArray(mainManifest?.storylines)
     ? mainManifest.storylines
     : [];
+  const mainManifestDeclaresPrologue =
+    mainManifest?.totals?.prologueChapters !== undefined ||
+    mainEntries.some(
+      (entry) =>
+        isObject(entry) &&
+        (
+          entry.chapterType === "prologue" ||
+          String(entry.storylineId ?? "") === "0"
+        ),
+    );
+  const mainDeclaresPrologue =
+    rootDeclaresPrologue ||
+    mainManifestDeclaresPrologue ||
+    auditDeclaresPrologue;
+  const declarationCount = [
+    rootDeclaresPrologue,
+    mainManifestDeclaresPrologue,
+    auditDeclaresPrologue,
+  ].filter(Boolean).length;
+  if (declarationCount !== 0 && declarationCount !== 3) {
+    errors.push(
+      "prologue metadata must be declared consistently by root manifest, main manifest, and audit",
+    );
+  }
+  if (mainDeclaresPrologue) {
+    requireExact(
+      counts.prologueChapters,
+      1,
+      "manifest counts.prologueChapters",
+    );
+    requireExact(
+      counts.mainChapters,
+      23,
+      "manifest counts.mainChapters",
+    );
+    requireExact(
+      main.prologueCount,
+      1,
+      "manifest main.prologueCount",
+    );
+    requireExact(
+      main.chapterCount,
+      23,
+      "manifest main.chapterCount",
+    );
+    requireExact(
+      auditCoverage.prologueChapters,
+      "1 / 1",
+      "audit coverage.prologueChapters",
+    );
+  }
   if (mainManifest) {
     requireSchema(mainManifest, "main manifest");
     if (mainManifest.sourceDigest !== manifest.sourceDigest) {
@@ -276,8 +360,37 @@ if (manifest) {
       "22 / 22",
       "main manifest totals.mainStorylines",
     );
+    if (mainDeclaresPrologue) {
+      requireExact(
+        mainManifest.totals?.prologueChapters,
+        "1 / 1",
+        "main manifest totals.prologueChapters",
+      );
+    }
   }
-  requireExact(mainEntries.length, 22, "main storyline count");
+  if (mainDeclaresPrologue) {
+    const firstId = String(mainEntries[0]?.storylineId ?? "");
+    const secondId = String(mainEntries[1]?.storylineId ?? "");
+    const prologueEntries = mainEntries.filter(
+      (entry) => isObject(entry) && entry.chapterType === "prologue",
+    );
+    const canonicalEntries = mainEntries.filter(
+      (entry) => isObject(entry) && entry.chapterType === "main",
+    );
+    if (
+      mainEntries.length !== 23 ||
+      firstId !== "0" ||
+      secondId !== "1" ||
+      prologueEntries.length !== 1 ||
+      canonicalEntries.length !== 22
+    ) {
+      errors.push(
+        "declared prologue requires 23 ordered main chapters",
+      );
+    }
+  } else {
+    requireExact(mainEntries.length, 22, "main storyline count");
+  }
   const mainStorylineIds = new Set();
   const mainQuestIds = [];
   for (const entry of mainEntries) {
@@ -298,8 +411,20 @@ if (manifest) {
       errors.push(
         `main storyline ${storylineId} questCount must match questIds`,
       );
-    } else {
+    } else if (
+      !mainDeclaresPrologue ||
+      entry.chapterType !== "prologue"
+    ) {
       mainQuestIds.push(...entry.questIds);
+    }
+    if (mainDeclaresPrologue) {
+      const expectedChapterType =
+        storylineId === "0" ? "prologue" : "main";
+      if (entry.chapterType !== expectedChapterType) {
+        errors.push(
+          `main storyline ${storylineId} chapterType must be ${expectedChapterType}`,
+        );
+      }
     }
     for (const [key, kind] of [
       ["storyPath", "story"],
@@ -320,10 +445,57 @@ if (manifest) {
             document,
             `main storyline ${storylineId} document`,
           );
+          const documentStoryline = isObject(document.storyline)
+            ? document.storyline
+            : {};
+          if (
+            String(documentStoryline.storylineId ?? "") !== storylineId
+          ) {
+            errors.push(
+              `main storyline ${storylineId} document storylineId must match its manifest entry`,
+            );
+          }
+          if (
+            mainDeclaresPrologue &&
+            documentStoryline.chapterType !== entry.chapterType
+          ) {
+            errors.push(
+              `main storyline ${storylineId} document chapterType must match its manifest entry`,
+            );
+          }
           if (!arraysEqual(document.questIds, entry.questIds)) {
             errors.push(
               `main storyline ${storylineId} document questIds must match its manifest entry`,
             );
+          }
+          if (storylineId === "1" && key === "storyPath") {
+            const supportingQuestIds = Array.isArray(
+              document.supportingQuestIds,
+            )
+              ? document.supportingQuestIds
+              : [];
+            const screenplayText = Array.isArray(document.scenes)
+              ? document.scenes
+                  .flatMap((scene) =>
+                    Array.isArray(scene?.shots) ? scene.shots : [],
+                  )
+                  .flatMap((shot) =>
+                    Array.isArray(shot?.blocks) ? shot.blocks : [],
+                  )
+                  .map((block) => String(block?.textZh ?? ""))
+                  .join("\n")
+              : "";
+            if (
+              !supportingQuestIds.includes(201002) ||
+              !supportingQuestIds.includes(201003) ||
+              !screenplayText.includes("悬崖") ||
+              !/[拽拉]/u.test(screenplayText) ||
+              !screenplayText.includes("大殿堂")
+            ) {
+              errors.push(
+                "storyline 1 must include the cliff rescue and cathedral continuation",
+              );
+            }
           }
         }
       }
@@ -334,6 +506,18 @@ if (manifest) {
     new Set(mainQuestIds).size,
     631,
     "unique main quest membership count",
+  );
+  const canonicalMainStorylineIds = new Set(
+    mainEntries
+      .filter(
+        (entry) =>
+          isObject(entry) &&
+          (
+            !mainDeclaresPrologue ||
+            entry.chapterType === "main"
+          ),
+      )
+      .map((entry) => String(entry.storylineId ?? "")),
   );
 
   const sideManifestPath = String(
@@ -490,8 +674,16 @@ if (manifest) {
   const matchBySideRoot = String(
     artifacts.matchBySideRoot ?? "matches/by-side",
   );
+  if (
+    mainDeclaresPrologue &&
+    fs.existsSync(absolute(`${matchByMainRoot}/0.json`))
+  ) {
+    errors.push(
+      "prologue chapter 0 must not have a by-main match shard",
+    );
+  }
   let matchCount = 0;
-  for (const storylineId of mainStorylineIds) {
+  for (const storylineId of canonicalMainStorylineIds) {
     const relativePath = `${matchByMainRoot}/${storylineId}.json`;
     const shard = readJson(
       relativePath,
@@ -541,7 +733,11 @@ if (manifest) {
         );
       }
       const target = isObject(match.target) ? match.target : {};
-      if (!mainStorylineIds.has(String(target.storylineId ?? ""))) {
+      if (
+        !canonicalMainStorylineIds.has(
+          String(target.storylineId ?? ""),
+        )
+      ) {
         errors.push(
           `${relativePath} references an unknown main storyline`,
         );

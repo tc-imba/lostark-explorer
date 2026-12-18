@@ -22,6 +22,7 @@ function writeText(relativePath, value) {
 }
 
 const storylineIds = [
+  "0",
   "1",
   "2",
   "3",
@@ -46,6 +47,7 @@ const storylineIds = [
   "20",
 ];
 const titles = {
+  "0": "序幕：遗忘之地",
   "1": "钥之石板与边境灾祸",
   "2": "尤狄亚：失落古都莫拉伊",
   "3": "希里安的王者之路",
@@ -72,18 +74,26 @@ const titles = {
 
 let remainingQuests = 631;
 const mainEntries = storylineIds.map((storylineId, index) => {
+  const prologue = storylineId === "0";
   const remainingStories = storylineIds.length - index;
-  const questCount = Math.ceil(remainingQuests / remainingStories);
-  remainingQuests -= questCount;
+  const questCount = prologue
+    ? 1
+    : Math.ceil(remainingQuests / remainingStories);
+  if (!prologue) {
+    remainingQuests -= questCount;
+  }
   const start = (index + 1) * 100000;
-  const questIds = Array.from(
-    { length: questCount },
-    (_, offset) => start + offset + 1,
-  );
+  const questIds = prologue
+    ? [101901]
+    : Array.from(
+        { length: questCount },
+        (_, offset) => start + offset + 1,
+      );
   const slug = storylineId.replaceAll("+", "-");
   return {
     storylineId,
-    groupIds: storylineId.split("+").map(Number),
+    chapterType: prologue ? "prologue" : "main",
+    groupIds: prologue ? [] : storylineId.split("+").map(Number),
     slug,
     displayTitle: titles[storylineId],
     questCount,
@@ -106,6 +116,7 @@ function mainDocument(entry) {
     schemaVersion: 2,
     storyline: {
       storylineId: entry.storylineId,
+      chapterType: entry.chapterType,
       groupIds: entry.groupIds,
       slug: entry.slug,
       displayTitle: entry.displayTitle,
@@ -365,6 +376,7 @@ const mainManifest = {
   schemaVersion: 2,
   sourceDigest: "sha256:e2e-v2",
   totals: {
+    prologueChapters: "1 / 1",
     mainQuests: "631 / 631",
     mainStorylines: "22 / 22",
   },
@@ -419,6 +431,14 @@ writeJson("search-index.json", {
   schemaVersion: 2,
   results: [
     {
+      id: "main-0",
+      kind: "main-screenplay",
+      titleZh: "序幕：遗忘之地",
+      textZh: "贝拉在遗忘之地为冒险家的命运揭开序幕。",
+      storyKind: "main",
+      storyId: "0",
+    },
+    {
       id: "side-S100",
       kind: "side-screenplay",
       titleZh: "守望者的请求",
@@ -447,6 +467,7 @@ writeJson("audit-report.json", {
   sourceDigest: "sha256:e2e-v2",
   coverage: {
     quests: "4006 / 4006",
+    prologueChapters: "1 / 1",
     mainQuests: "631 / 631",
     mainStorylines: "22 / 22",
     classifiedNonMainQuests: "3375 / 3375",
@@ -464,6 +485,8 @@ writeJson("manifest.json", {
   sourceDigest: "sha256:e2e-v2",
   main: {
     manifestPath: "main/manifest.json",
+    prologueCount: 1,
+    chapterCount: 23,
     storylineCount: 22,
   },
   side: {

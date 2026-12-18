@@ -222,6 +222,10 @@ describe("static search, downloads, and audit", () => {
       }),
     ).toBeVisible();
     expect(screen.getByText("4006 / 4006")).toBeVisible();
+    expect(screen.getByText("序幕章节")).toBeVisible();
+    expect(screen.getByText("1 / 1")).toBeVisible();
+    expect(screen.getByText("主线故事线")).toBeVisible();
+    expect(screen.getByText("22 / 22")).toBeVisible();
     expect(screen.getByText("3375 / 3375")).toBeVisible();
     expect(screen.getByText("1905 / 1905")).toBeVisible();
     expect(screen.getByText("confirmed 1")).toBeVisible();

@@ -1,12 +1,13 @@
 using LostArk.Archive.Core.Archives;
 using LostArk.Archive.Core.Ipk;
 using LostArk.Archive.Core.Lpk;
+using LostArk.Archive.Core.Quests;
 
 namespace LostArk.Archive.Cli;
 
 internal static class Program
 {
-    private static int Main(string[] args)
+    internal static int Main(string[] args)
     {
         if (args.Length == 0 || HasHelpFlag(args))
         {
@@ -19,8 +20,36 @@ internal static class Program
         {
             "inspect" => HandleInspect(args),
             "patch" => HandlePatch(args),
+            "quest-export" => HandleQuestExport(args),
             _ => HandleUnknownCommand(command)
         };
+    }
+
+    private static int HandleQuestExport(string[] args)
+    {
+        if (!QuestExportCommandParser.TryParse(args, out var options, out var parseError))
+        {
+            Console.Error.WriteLine(parseError);
+            PrintQuestExportUsage();
+            return 2;
+        }
+
+        try
+        {
+            var result = QuestExporter.Export(options);
+            Console.WriteLine("Quest export completed.");
+            Console.WriteLine($"Output: {result.OutputPath}");
+            Console.WriteLine($"Source quests: {result.Document.SourceQuestCount}");
+            Console.WriteLine($"Exported quests: {result.Document.ExportedQuestCount}");
+            Console.WriteLine($"Localization rows: {result.Document.LocalizationRowCount}");
+            Console.WriteLine($"Main-story warnings: {result.Document.Warnings.Count}");
+            return 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Quest export failed: {ex.Message}");
+            return 1;
+        }
     }
 
     private static int HandleInspect(string[] args)
@@ -585,8 +614,11 @@ internal static class Program
         Console.WriteLine("Usage:");
         Console.WriteLine("  LostArk.Archive.Cli inspect <path-to-archive.(lpk|ipk|upk)>");
         Console.WriteLine("  LostArk.Archive.Cli patch <path-to-archive.(lpk|ipk)> [options]");
+        Console.WriteLine("  LostArk.Archive.Cli quest-export <game-root-or-EFGame> [options]");
         Console.WriteLine();
         PrintPatchUsage();
+        Console.WriteLine();
+        PrintQuestExportUsage();
     }
 
     private static void PrintPatchUsage()
@@ -604,6 +636,15 @@ internal static class Program
         Console.WriteLine("  For .ipk:");
         Console.WriteLine("    --file <source-file>      Replacement payload file.");
         Console.WriteLine("    Output filename must match input filename (enforced).");
+    }
+
+    private static void PrintQuestExportUsage()
+    {
+        Console.WriteLine("Quest export options:");
+        Console.WriteLine("  --output <path>           Output JSON path (default: ./quest-export.json).");
+        Console.WriteLine("  --language <value>       both, chinese, or korean (default: both).");
+        Console.WriteLine("  --scope <value>          all or main (inferred main story; default: all).");
+        Console.WriteLine("  --compact                Write compact JSON instead of indented JSON.");
     }
 
     private sealed class ParsedOptions

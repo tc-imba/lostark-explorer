@@ -13,6 +13,19 @@ from typing import Any, Iterable
 EXPECTED_MAIN_QUESTS = 631
 EXPECTED_STORYLINES = 22
 PILOT_STORYLINE_ID = "4+19"
+PROLOGUE_STORYLINE_ID = "0"
+PROLOGUE_TITLE_ZH = "序幕：遗忘之地"
+PROLOGUE_QUEST_IDS = (
+    101901,
+    101902,
+    1700001,
+    1700401,
+    1700402,
+    1700403,
+    1700404,
+)
+PROLOGUE_SUPPORTING_QUEST_IDS: tuple[int, ...] = ()
+STORYLINE_ONE_REQUIRED_SUPPORTING_QUEST_ID = 201001
 PILOT_CHAIN = (
     817001,
     818001,
@@ -445,6 +458,8 @@ def build_corpus(
 
 def build_main_corpus(source: dict[str, Any]) -> dict[str, Any]:
     """Build the naturally ordered cinematic-main corpus from schema v2."""
+    from tools.story_generation.narrative_filter import classify_evidence
+
     selected = [
         quest
         for quest in source.get("quests", [])
@@ -461,6 +476,16 @@ def build_main_corpus(source: dict[str, Any]) -> dict[str, Any]:
         raise CorpusError("all cinematic main quest IDs must be integers")
     if len(set(quest_ids)) != len(quest_ids):
         raise CorpusError("cinematic main quest IDs must be unique")
+    for prologue_quest_id in (
+        *PROLOGUE_QUEST_IDS,
+        *PROLOGUE_SUPPORTING_QUEST_IDS,
+    ):
+        if prologue_quest_id in quest_ids:
+            raise CorpusError(
+                "prologue ownership violation: "
+                f"Q{prologue_quest_id} must not appear in canonical "
+                "main quests"
+            )
 
     grouped: dict[str, list[int]] = defaultdict(list)
     groups_by_key: dict[str, list[int]] = {}
@@ -492,11 +517,18 @@ def build_main_corpus(source: dict[str, Any]) -> dict[str, Any]:
                 "referencedQuestIds": references[quest_id],
                 "relationships": list(quest.get("relationships") or []),
                 "zones": list(quest.get("zones") or []),
+                "zoneEvidence": list(quest.get("zoneEvidence") or []),
                 "cutsceneIds": list(quest.get("cutsceneIds") or []),
                 "cutsceneCandidateIds": list(
                     quest.get("cutsceneCandidateIds") or []
                 ),
                 "characterIds": list(quest.get("characterIds") or []),
+                "dungeonNarrativeQuestIds": list(
+                    quest.get("dungeonNarrativeQuestIds") or []
+                ),
+                "dungeonNarrativeLinks": list(
+                    quest.get("dungeonNarrativeLinks") or []
+                ),
                 "evidence": evidence,
             }
         )
@@ -538,9 +570,203 @@ def build_main_corpus(source: dict[str, Any]) -> dict[str, Any]:
     }
     normalized_quests.sort(key=lambda quest: quest_order[quest["questId"]])
 
+    source_quests_by_id = {
+        int(quest["questId"]): quest
+        for quest in source.get("quests", [])
+    }
+    prologue_source_quests: list[dict[str, Any]] = []
+    for prologue_quest_id in PROLOGUE_QUEST_IDS:
+        prologue_source_quest = source_quests_by_id.get(prologue_quest_id)
+        if prologue_source_quest is None:
+            raise CorpusError(
+                f"required prologue quest Q{prologue_quest_id} "
+                "is missing from source"
+            )
+        prologue_source_quests.append(prologue_source_quest)
+
+    main_quests_by_id = {
+        int(quest["questId"]): quest
+        for quest in normalized_quests
+    }
+    supporting_storylines: dict[int, set[str]] = defaultdict(set)
+    supporting_order: dict[int, tuple[int, int]] = {}
+    for storyline_index, storyline in enumerate(storylines):
+        supporting_ids: list[int] = []
+        for main_quest_id in storyline["questIds"]:
+            main_quest = main_quests_by_id[main_quest_id]
+            for supporting_id in main_quest["dungeonNarrativeQuestIds"]:
+                source_quest = source_quests_by_id.get(supporting_id)
+                if (
+                    source_quest is None
+                    or source_quest.get("classification") != "non-main"
+                ):
+                    continue
+                supporting_storylines[supporting_id].add(
+                    storyline["storylineId"]
+                )
+                if supporting_id not in supporting_ids:
+                    supporting_order.setdefault(
+                        supporting_id,
+                        (storyline_index, len(supporting_ids)),
+                    )
+                    supporting_ids.append(supporting_id)
+        storyline["supportingQuestIds"] = supporting_ids
+
+    supporting_quests: list[dict[str, Any]] = []
+    for supporting_id, storyline_ids in supporting_storylines.items():
+        source_quest = source_quests_by_id[supporting_id]
+        evidence = _evidence_units(source_quest, {})
+        title = next(
+            (
+                item["normalizedChinese"]
+                for item in evidence
+                if item["kind"] == "title"
+            ),
+            "",
+        )
+        supporting_quests.append(
+            {
+                "questId": supporting_id,
+                "title": title,
+                "inferredMainStory": False,
+                "supportingStorylineIds": sorted(
+                    storyline_ids,
+                    key=storyline_sort_key,
+                ),
+                "referencedQuestIds": list(
+                    source_quest.get("referencedQuestIds") or []
+                ),
+                "relationships": list(
+                    source_quest.get("relationships") or []
+                ),
+                "zones": list(source_quest.get("zones") or []),
+                "zoneEvidence": list(
+                    source_quest.get("zoneEvidence") or []
+                ),
+                "cutsceneIds": list(
+                    source_quest.get("cutsceneIds") or []
+                ),
+                "cutsceneCandidateIds": list(
+                    source_quest.get("cutsceneCandidateIds") or []
+                ),
+                "characterIds": list(
+                    source_quest.get("characterIds") or []
+                ),
+                "evidence": evidence,
+            }
+        )
+    supporting_quests.sort(
+        key=lambda quest: supporting_order[int(quest["questId"])]
+    )
+    storyline_one = next(
+        (
+            storyline
+            for storyline in storylines
+            if storyline["storylineId"] == "1"
+        ),
+        None,
+    )
+    required_supporting_quest_id = STORYLINE_ONE_REQUIRED_SUPPORTING_QUEST_ID
+    if (
+        storyline_one is None
+        or required_supporting_quest_id
+        not in storyline_one["supportingQuestIds"]
+        or required_supporting_quest_id
+        not in {
+            int(quest["questId"])
+            for quest in supporting_quests
+        }
+    ):
+        raise CorpusError(
+            "prologue ownership violation: "
+            f"Q{required_supporting_quest_id} must remain in storyline 1 "
+            "supportingQuestIds and supportingQuests"
+        )
+
+    prologue_quests: list[dict[str, Any]] = []
+    prologue_evidence_ids: list[str] = []
+    for prologue_source_quest in prologue_source_quests:
+        prologue_quest_id = int(prologue_source_quest["questId"])
+        prologue_evidence = _evidence_units(prologue_source_quest, {})
+        narrative_prologue_evidence = [
+            item
+            for item in prologue_evidence
+            if classify_evidence(item).destination == "narrative"
+        ]
+        if (
+            prologue_quest_id == PROLOGUE_QUEST_IDS[0]
+            and not narrative_prologue_evidence
+        ):
+            raise CorpusError(
+                f"required prologue quest Q{prologue_quest_id} "
+                "has no narrative evidence"
+            )
+        prologue_title = next(
+            (
+                item["normalizedChinese"]
+                for item in prologue_evidence
+                if item["kind"] == "title"
+            ),
+            "",
+        )
+        prologue_quests.append(
+            {
+                "questId": prologue_quest_id,
+                "title": prologue_title,
+                "inferredMainStory": False,
+                "fullArcCombination": [],
+                "referencedQuestIds": list(
+                    prologue_source_quest.get("referencedQuestIds") or []
+                ),
+                "relationships": list(
+                    prologue_source_quest.get("relationships") or []
+                ),
+                "zones": list(prologue_source_quest.get("zones") or []),
+                "zoneEvidence": list(
+                    prologue_source_quest.get("zoneEvidence") or []
+                ),
+                "cutsceneIds": list(
+                    prologue_source_quest.get("cutsceneIds") or []
+                ),
+                "cutsceneCandidateIds": list(
+                    prologue_source_quest.get("cutsceneCandidateIds") or []
+                ),
+                "characterIds": list(
+                    prologue_source_quest.get("characterIds") or []
+                ),
+                "dungeonNarrativeQuestIds": list(
+                    prologue_source_quest.get(
+                        "dungeonNarrativeQuestIds"
+                    )
+                    or []
+                ),
+                "dungeonNarrativeLinks": list(
+                    prologue_source_quest.get("dungeonNarrativeLinks") or []
+                ),
+                "evidence": prologue_evidence,
+            }
+        )
+        prologue_evidence_ids.extend(
+            item["evidenceId"] for item in narrative_prologue_evidence
+        )
+    prologue = {
+        "storylineId": PROLOGUE_STORYLINE_ID,
+        "chapterType": "prologue",
+        "groupIds": [],
+        "slug": PROLOGUE_STORYLINE_ID,
+        "displayTitle": PROLOGUE_TITLE_ZH,
+        "questIds": list(PROLOGUE_QUEST_IDS),
+        "supportingQuestIds": list(PROLOGUE_SUPPORTING_QUEST_IDS),
+        "evidenceIds": prologue_evidence_ids,
+    }
+
     confirmed_cutscene_ids = {
         cutscene_id
-        for quest in normalized_quests
+        for quest in [
+            *normalized_quests,
+            *supporting_quests,
+            *prologue_quests,
+        ]
         for cutscene_id in quest["cutsceneIds"]
     }
     cutscenes = [
@@ -557,6 +783,9 @@ def build_main_corpus(source: dict[str, Any]) -> dict[str, Any]:
         "sourceSchemaVersion": source.get("schemaVersion"),
         "sourceDigest": source.get("sourceDigest"),
         "quests": normalized_quests,
+        "supportingQuests": supporting_quests,
+        "prologues": [prologue],
+        "prologueQuests": prologue_quests,
         "cutscenes": cutscenes,
         "characters": list(source.get("characters") or []),
         "storylines": storylines,

@@ -12,23 +12,28 @@ test("v2 navigation is natural and deep links survive new tabs and reloads", asy
   const mainManifest = await (
     await request.get(`story-data/${manifest.main.manifestPath}`)
   ).json();
-  expect(mainManifest.storylines).toHaveLength(22);
+  expect(mainManifest.storylines).toHaveLength(23);
   expect(mainManifest.totals).toEqual({
+    prologueChapters: "1 / 1",
     mainQuests: "631 / 631",
     mainStorylines: "22 / 22",
   });
 
   await page.goto("./#/main/1");
   const mainLinks = page.getByTestId("main-storyline-link");
-  await expect(mainLinks).toHaveCount(22);
+  await expect(mainLinks).toHaveCount(23);
   const mainLinkTexts = await mainLinks.allTextContents();
+  const prologueIndex = mainLinkTexts.findIndex((text) =>
+    /^0/.test(text.trim()),
+  );
   const storylineOneIndex = mainLinkTexts.findIndex((text) =>
     /^1(?!0)/.test(text.trim()),
   );
   const storylineTenIndex = mainLinkTexts.findIndex((text) =>
     /^10/.test(text.trim()),
   );
-  expect(storylineOneIndex).toBe(0);
+  expect(prologueIndex).toBe(0);
+  expect(storylineOneIndex).toBe(1);
   expect(storylineTenIndex).toBeGreaterThan(storylineOneIndex);
   await expect(
     page.getByRole("heading", {
@@ -37,6 +42,7 @@ test("v2 navigation is natural and deep links survive new tabs and reloads", asy
     }),
   ).toBeVisible();
 
+  await page.getByRole("button", { name: "打开剧情参考" }).click();
   await page.getByRole("tab", { name: "补充建议" }).click();
   await expect(
     page.getByText("共享区域与角色，并得到文本支持。"),
@@ -55,6 +61,9 @@ test("v2 navigation is natural and deep links survive new tabs and reloads", asy
   ).toBeVisible();
 
   await page.goto("./#/main/1");
+  await page
+    .getByRole("button", { name: "查看本镜头参考" })
+    .click();
   const cutsceneLink = page.getByRole("link", {
     name: "过场证据 C1",
   });
@@ -96,6 +105,16 @@ test("v2 search, downloads, audit, and static-only traffic work", async ({
 
   await page.getByRole("button", { name: "搜索剧情档案" }).click();
   const search = page.getByRole("dialog", { name: "搜索剧情档案" });
+  await search.getByRole("searchbox", { name: "搜索文字" }).fill("遗忘之地");
+  await search
+    .getByRole("button", { name: /序幕：遗忘之地 主线电影剧本/ })
+    .click();
+  await expect(page).toHaveURL(/#\/main\/0$/);
+  await expect(
+    page.getByRole("heading", { level: 1, name: "序幕：遗忘之地" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "搜索剧情档案" }).click();
   await search.getByRole("searchbox", { name: "搜索文字" }).fill("守望者");
   await expect(search.getByText("支线电影剧本")).toBeVisible();
   await search
@@ -116,6 +135,11 @@ test("v2 search, downloads, audit, and static-only traffic work", async ({
     page.getByRole("heading", { level: 1, name: "完整剧情语料审计" }),
   ).toBeVisible();
   await expect(page.getByText("4006 / 4006")).toBeVisible();
+  await expect(page.getByText("序幕章节")).toBeVisible();
+  await expect(
+    page.getByLabel("序幕覆盖指标").getByText("1 / 1"),
+  ).toBeVisible();
+  await expect(page.getByText("22 / 22")).toBeVisible();
   await expect(page.getByText("3375 / 3375")).toBeVisible();
 
   const current = new URL(page.url());

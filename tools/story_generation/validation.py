@@ -136,13 +136,20 @@ def build_full_audit(
         )
 
     main_coverage = main_audit.get("coverage") or {}
+    prologue_pair = _coverage_pair(
+        main_coverage.get("prologueChapters")
+    )
     main_quest_pair = _coverage_pair(main_coverage.get("mainQuests"))
     main_story_pair = _coverage_pair(main_coverage.get("mainStorylines"))
-    if main_quest_pair != (631, 631) or main_story_pair != (22, 22):
+    if (
+        prologue_pair != (1, 1)
+        or main_quest_pair != (631, 631)
+        or main_story_pair != (22, 22)
+    ):
         issues.append(
             _full_issue(
                 "full-main-coverage",
-                "主线必须精确覆盖 631 个任务和 22 条故事线。",
+                "主线必须精确覆盖 1 个序幕、631 个任务和 22 条故事线。",
             )
         )
 
@@ -249,6 +256,11 @@ def build_full_audit(
 
     coverage = {
         "quests": f"{classified_count} / 4006",
+        "prologueChapters": (
+            f"{prologue_pair[0]} / {prologue_pair[1]}"
+            if prologue_pair
+            else "0 / 1"
+        ),
         "mainQuests": (
             f"{main_quest_pair[0]} / {main_quest_pair[1]}"
             if main_quest_pair

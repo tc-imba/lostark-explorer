@@ -67,6 +67,7 @@ class GameMessage:
 class StoryTableCatalog:
     scene_replays: dict[int, SceneReplayRow]
     quest_zones: dict[int, list[int]]
+    dungeon_initial_quests: dict[int, list[int]]
     quest_alternates: dict[int, list[int]]
     quest_policies: dict[int, QuestPolicyRow]
     npc_rows: dict[int, NpcRow]
@@ -148,6 +149,33 @@ def _read_quest_zones(efgame_root: Path) -> dict[int, list[int]]:
             quest_id: sorted(zone_ids)
             for quest_id, zone_ids in sorted(result.items())
         }
+    finally:
+        connection.close()
+
+
+def _read_dungeon_initial_quests(
+    efgame_root: Path,
+) -> dict[int, list[int]]:
+    connection = _connect_readonly(efgame_root, "EFTable_ZoneLevel.db")
+    try:
+        columns = [
+            f"InitialDungeonQuest{index:02d}"
+            for index in range(1, 8)
+        ]
+        result: dict[int, list[int]] = {}
+        for row in connection.execute(
+            "SELECT PrimaryKey, "
+            + ", ".join(columns)
+            + " FROM ZoneLevel ORDER BY PrimaryKey"
+        ):
+            quest_ids = [
+                int(row[column])
+                for column in columns
+                if int(row[column]) > 0
+            ]
+            if quest_ids:
+                result[int(row["PrimaryKey"])] = quest_ids
+        return result
     finally:
         connection.close()
 
@@ -298,6 +326,7 @@ def read_story_tables(efgame_root: str | Path) -> StoryTableCatalog:
     return StoryTableCatalog(
         scene_replays=_read_scene_replays(root),
         quest_zones=_read_quest_zones(root),
+        dungeon_initial_quests=_read_dungeon_initial_quests(root),
         quest_alternates=_read_quest_alternates(root),
         quest_policies=_read_quest_policies(root),
         npc_rows=_read_npcs(root),

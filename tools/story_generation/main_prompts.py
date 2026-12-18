@@ -5,9 +5,27 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from tools.story_generation.chronology import (
+    KNOWN_CONTINUITY_REASONS,
+    STRONG_CONTINUITY_REASONS,
+    WEAK_CONTINUITY_REASONS,
+)
+from tools.story_generation.narrative_filter import (
+    contains_gameplay_instruction,
+)
 
-MAIN_PROMPT_VERSION = "main-cinematic-v1"
-MAIN_POLICY_VERSION = "cinematic-policy-v1"
+MAIN_PROMPT_VERSION = "main-cinematic-v4"
+MAIN_POLICY_VERSION = "cinematic-policy-v4"
+TRANSITION_STATUSES = {"continuous", "inferred", "discontinuous"}
+BLOCK_TYPES = {
+    "action",
+    "dialogue",
+    "discontinuity",
+    "fact",
+    "result",
+    "visual",
+}
+BLOCK_MODES = {"verbatim", "normalized", "adapted"}
 
 
 def build_main_prompt(
@@ -16,7 +34,7 @@ def build_main_prompt(
     cutscenes: list[dict[str, Any]],
     source: dict[str, Any],
 ) -> str:
-    """Build a constrained assembly-only prompt."""
+    """Build a constrained evidence-bound screenplay prompt."""
     payload = {
         "promptVersion": MAIN_PROMPT_VERSION,
         "policyVersion": MAIN_POLICY_VERSION,
@@ -27,6 +45,15 @@ def build_main_prompt(
         "evidence": list((source.get("evidenceIndex") or {}).values()),
         "narrativeEvidenceIds": source.get("narrativeEvidenceIds") or [],
         "cutsceneDialogueOrder": source.get("cutsceneDialogueOrder") or {},
+        "acceptedTransitionReasons": {
+            "strong": sorted(STRONG_CONTINUITY_REASONS),
+            "weak": sorted(WEAK_CONTINUITY_REASONS),
+            "other": sorted(
+                KNOWN_CONTINUITY_REASONS
+                - STRONG_CONTINUITY_REASONS
+                - WEAK_CONTINUITY_REASONS
+            ),
+        },
         "outputSchema": {
             "titleZh": "string",
             "synopsisFacts": [
@@ -35,17 +62,32 @@ def build_main_prompt(
             "scenes": [
                 {
                     "sceneId": "scene-<storyline>-<ordinal>",
-                    "headingZh": "string",
+                    "headingZh": "内景/外景 · 地点 · 时间",
                     "evidenceIds": ["evidence-id"],
+                    "transition": {
+                        "status": "continuous|inferred|discontinuous",
+                        "textZh": "string",
+                        "evidenceIds": ["evidence-id"],
+                        "reasons": sorted(KNOWN_CONTINUITY_REASONS),
+                    },
                     "shots": [
                         {
                             "shotId": "shot-<storyline>-<ordinal>",
                             "evidenceIds": ["evidence-id"],
                             "characterProposals": [],
-                            "adaptation": {
-                                "kinds": ["compression"],
-                                "noteZh": "string",
-                            },
+                            "blocks": [
+                                {
+                                    "type": "action|dialogue|discontinuity",
+                                    "textZh": "string",
+                                    "speakerZh": "string|null",
+                                    "mode": "verbatim|normalized|adapted",
+                                    "evidenceIds": ["evidence-id"],
+                                    "adaptation": {
+                                        "kinds": ["compression|connective-prose"],
+                                        "noteZh": "string",
+                                    },
+                                }
+                            ],
                         }
                     ],
                 }
@@ -58,12 +100,22 @@ def build_main_prompt(
         },
     }
     return (
-        "你是电影剧本装配编辑。只返回场景与镜头装配计划，不直接撰写最终剧本。\n"
-        "不得新增未引用事实，不得把任务目标直接改写成动作，不得写游戏操作。\n"
+        "你是电影剧本编剧。直接撰写电影剧本，不要返回证据台账或游戏流程。\n"
+        "可以使用克制的连接性叙述，把同一事件的任务目标、摘要、对白和过场"
+        "合成为可拍摄动作；每个事实块仍须引用输入证据。\n"
+        "不得新增证据无法支持的事件，不得写游戏操作。\n"
         "不得改写或重排过场对白；普通任务对白的压缩、合并或重排必须记录改编。\n"
         "角色显示名只能使用国服目录；推测角色必须有至少两类独立信号且置信度"
         "不低于 0.75。\n"
-        "每条叙事证据必须被梗概、场景或镜头引用，所有 ID 必须来自输入。\n\n"
+        "每场至少包含一个动作块。第二场起必须提供 transition；来源不能解释"
+        "转场时使用 discontinuous，并写出【剧情断点：……】块。\n"
+        "每个 transition 必须提供非空 reasons；continuous 至少包含一个强时序"
+        "理由。强理由仅限："
+        + "、".join(sorted(STRONG_CONTINUITY_REASONS))
+        + "。弱理由仅限："
+        + "、".join(sorted(WEAK_CONTINUITY_REASONS))
+        + "；弱理由不能单独支持 continuous。\n"
+        "每条叙事证据必须有处置位置，所有 ID 必须来自输入。\n\n"
         + json.dumps(payload, ensure_ascii=False, sort_keys=True)
     )
 
@@ -72,6 +124,16 @@ def _ids(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
     return [item for item in value if isinstance(item, str) and item]
+
+
+def _assembly_scene_evidence_ids(scene: Any) -> set[str]:
+    if not isinstance(scene, dict):
+        return set()
+    evidence_ids = set(_ids(scene.get("evidenceIds")))
+    for shot in scene.get("shots") or []:
+        if isinstance(shot, dict):
+            evidence_ids.update(_ids(shot.get("evidenceIds")))
+    return evidence_ids
 
 
 def validate_main_assembly(
@@ -110,6 +172,9 @@ def validate_main_assembly(
     if not isinstance(scenes, list) or not scenes:
         errors.append("scenes must not be empty")
         scenes = []
+    scene_evidence_ids = [
+        _assembly_scene_evidence_ids(scene) for scene in scenes
+    ]
     for scene_index, scene in enumerate(scenes, 1):
         if not isinstance(scene, dict):
             errors.append(f"scene {scene_index} must be an object")
@@ -125,11 +190,97 @@ def validate_main_assembly(
         if not scene_evidence:
             errors.append(f"scene {scene_index} must cite evidence")
         used_ids.extend(scene_evidence)
+        transition = scene.get("transition")
+        if scene_index == 1:
+            if transition is not None and not isinstance(transition, dict):
+                errors.append("scene 1 transition must be an object when present")
+        elif not isinstance(transition, dict):
+            errors.append(f"scene {scene_index} transition is required")
+        if isinstance(transition, dict):
+            status = transition.get("status")
+            if status not in TRANSITION_STATUSES:
+                errors.append(f"scene {scene_index} transition status is invalid")
+            transition_text = transition.get("textZh")
+            if (
+                not isinstance(transition_text, str)
+                or not transition_text.strip()
+            ):
+                errors.append(
+                    f"scene {scene_index} transition textZh must be non-empty"
+                )
+            raw_reasons = transition.get("reasons")
+            transition_reasons = _ids(raw_reasons)
+            if not isinstance(raw_reasons, list) or not transition_reasons:
+                errors.append(
+                    f"scene {scene_index} transition reasons "
+                    "must be a non-empty list"
+                )
+            unknown_reasons = [
+                reason
+                for reason in (
+                    raw_reasons
+                    if isinstance(raw_reasons, list)
+                    else []
+                )
+                if (
+                    not isinstance(reason, str)
+                    or not reason
+                    or reason not in KNOWN_CONTINUITY_REASONS
+                )
+            ]
+            if unknown_reasons:
+                errors.append(
+                    f"scene {scene_index} transition reasons contain "
+                    "unknown values: "
+                    + ", ".join(repr(reason) for reason in unknown_reasons)
+                )
+            if (
+                status == "continuous"
+                and not (
+                    set(transition_reasons)
+                    & STRONG_CONTINUITY_REASONS
+                )
+            ):
+                errors.append(
+                    f"scene {scene_index} continuous transition requires "
+                    "a strong continuity reason"
+                )
+            transition_evidence = _ids(transition.get("evidenceIds"))
+            used_ids.extend(transition_evidence)
+            if status in TRANSITION_STATUSES and not transition_evidence:
+                errors.append(
+                    f"scene {scene_index} {status} transition requires evidence"
+                )
+            if scene_index > 1 and transition_evidence:
+                previous_scene_evidence = scene_evidence_ids[scene_index - 2]
+                current_scene_evidence = scene_evidence_ids[scene_index - 1]
+                transition_evidence_set = set(transition_evidence)
+                if not transition_evidence_set.issubset(
+                    previous_scene_evidence | current_scene_evidence
+                ):
+                    errors.append(
+                        f"scene {scene_index} transition evidence must belong "
+                        "to the adjacent scenes"
+                    )
+                if not (
+                    transition_evidence_set & previous_scene_evidence
+                ):
+                    errors.append(
+                        f"scene {scene_index} transition must cite the "
+                        "previous adjacent scene"
+                    )
+                if not transition_evidence_set & current_scene_evidence:
+                    errors.append(
+                        f"scene {scene_index} transition must cite the "
+                        "current adjacent scene"
+                    )
 
         shots = scene.get("shots")
         if not isinstance(shots, list) or not shots:
             errors.append(f"scene {scene_index} must contain shots")
             shots = []
+        scene_has_action = False
+        scene_has_discontinuity = False
         for shot_index, shot in enumerate(shots, 1):
             if not isinstance(shot, dict):
                 errors.append(
@@ -150,6 +301,7 @@ def validate_main_assembly(
                 errors.append(f"shot {shot_id} must cite evidence")
             used_ids.extend(shot_evidence)
             shot_evidence_order.extend(shot_evidence)
+            shot_evidence_set = set(shot_evidence)
 
             adaptation = shot.get("adaptation")
             if adaptation is not None and (
@@ -183,6 +335,64 @@ def validate_main_assembly(
                         errors.append(f"{path} inferred confidence must be >= 0.75")
                     if len(signal_kinds) < 2 or len(set(proposal_evidence)) < 2:
                         errors.append(f"{path} requires two independent signals")
+
+            blocks = shot.get("blocks")
+            if not isinstance(blocks, list) or not blocks:
+                errors.append(f"shot {shot_id} blocks must not be empty")
+                blocks = []
+            for block_index, block in enumerate(blocks, 1):
+                path = f"shot {shot_id} block {block_index}"
+                if not isinstance(block, dict):
+                    errors.append(f"{path} must be an object")
+                    continue
+                block_type = block.get("type")
+                if block_type not in BLOCK_TYPES:
+                    errors.append(f"{path} type is invalid")
+                scene_has_action = scene_has_action or block_type == "action"
+                scene_has_discontinuity = (
+                    scene_has_discontinuity
+                    or block_type == "discontinuity"
+                )
+                text = block.get("textZh")
+                if not isinstance(text, str) or not text.strip():
+                    errors.append(f"{path} textZh must be non-empty")
+                elif contains_gameplay_instruction(text):
+                    errors.append(f"{path} contains gameplay instruction")
+                elif "阿曼" in text:
+                    errors.append(f"{path} uses forbidden old CN name 阿曼")
+                speaker = block.get("speakerZh")
+                if speaker is not None and not isinstance(speaker, str):
+                    errors.append(f"{path} speakerZh must be a string or null")
+                if speaker == "阿曼":
+                    errors.append(f"{path} uses forbidden old CN name 阿曼")
+                mode = block.get("mode")
+                if mode not in BLOCK_MODES:
+                    errors.append(f"{path} mode is invalid")
+                block_evidence = _ids(block.get("evidenceIds"))
+                used_ids.extend(block_evidence)
+                if not block_evidence:
+                    errors.append(f"{path} must cite evidence")
+                elif not set(block_evidence).issubset(shot_evidence_set):
+                    errors.append(f"{path} evidence must belong to the shot")
+                block_adaptation = block.get("adaptation")
+                if block_adaptation is not None and (
+                    not isinstance(block_adaptation, dict)
+                    or not _ids(block_adaptation.get("kinds"))
+                    or not isinstance(block_adaptation.get("noteZh"), str)
+                    or not block_adaptation["noteZh"].strip()
+                ):
+                    errors.append(f"{path} adaptation is incomplete")
+        if not scene_has_action:
+            errors.append(f"scene {scene_index} requires an action block")
+        if (
+            isinstance(transition, dict)
+            and transition.get("status") == "discontinuous"
+            and not scene_has_discontinuity
+        ):
+            errors.append(
+                f"scene {scene_index} discontinuous transition requires "
+                "a discontinuity block"
+            )
 
     invented = sorted(set(used_ids) - known_ids)
     for evidence_id in invented:

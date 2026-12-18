@@ -348,6 +348,7 @@ def full_audit_fixture():
     }
     main_audit = {
         "coverage": {
+            "prologueChapters": "1 / 1",
             "mainQuests": "631 / 631",
             "mainStorylines": "22 / 22",
         },
@@ -423,6 +424,7 @@ class FullAuditTests(unittest.TestCase):
         self.assertEqual(
             {
                 "quests": "4006 / 4006",
+                "prologueChapters": "1 / 1",
                 "mainQuests": "631 / 631",
                 "mainStorylines": "22 / 22",
                 "classifiedNonMainQuests": "3375 / 3375",
@@ -434,6 +436,18 @@ class FullAuditTests(unittest.TestCase):
         self.assertEqual([], report["issues"])
         self.assertTrue(report["candidateContentPassed"])
         self.assertFalse(report["publishable"])
+
+    def test_missing_prologue_coverage_is_blocking(self):
+        def mutate(_, main_audit, *__):
+            main_audit["coverage"].pop("prologueChapters")
+
+        report = self.build(mutate)
+
+        self.assertIn(
+            "full-main-coverage",
+            {issue["code"] for issue in report["issues"]},
+        )
+        self.assertFalse(report["candidateContentPassed"])
 
     def test_accepts_changed_narrative_counts_when_coverage_is_complete(self):
         def mutate(_, __, side_audit, *___):

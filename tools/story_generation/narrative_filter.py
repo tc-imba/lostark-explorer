@@ -16,7 +16,7 @@ Destination = Literal[
     "duplicate",
 ]
 
-NARRATIVE_FILTER_VERSION = "narrative-filter-v5"
+NARRATIVE_FILTER_VERSION = "narrative-filter-v7"
 
 GAMEPLAY_LINE_RULES = tuple(
     re.compile(pattern, re.IGNORECASE)
@@ -40,6 +40,12 @@ GAMEPLAY_LINE_RULES = tuple(
         r"滚轮按钮",
         r"快捷键",
         r"快捷栏",
+        r"扩展地图",
+        r"通过地图可以查看",
+        r"生命值标记",
+        r"生命力全部衰竭",
+        r"将显示.+破坏区域",
+        r"按(?:键)?查看.+窗口",
         r"传送点",
         r"瞬间移动至(?:目的地|该位置)",
         r"道具等级",
@@ -112,6 +118,18 @@ PLOT_ACTION_RULES = tuple(
     )
 )
 
+SYSTEM_TUTORIAL_DIALOGUE_RULES = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"传送点",
+        r"特性技能",
+        r"冒险之书",
+        r"坐骑保管箱",
+        r"快捷栏",
+        r"移动技能",
+    )
+)
+
 
 @dataclass(frozen=True, slots=True)
 class EvidenceClassification:
@@ -181,6 +199,17 @@ def classify_evidence(item: dict) -> EvidenceClassification:
             narrative_role="dialogue",
             retained_text_zh=text,
             reason_zh="已确认过场对白按国服原文进入叙事候选。",
+        )
+    if (
+        source_type == "quest"
+        and kind in {"balloon", "choice", "dialogue", "talk"}
+        and any(pattern.search(text) for pattern in SYSTEM_TUTORIAL_DIALOGUE_RULES)
+    ):
+        return EvidenceClassification(
+            destination="gameplay-only",
+            narrative_role=None,
+            retained_text_zh="",
+            reason_zh="整条对白属于系统、技能、移动或收集教程。",
         )
     if kind == "failure":
         return EvidenceClassification(

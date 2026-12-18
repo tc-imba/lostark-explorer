@@ -4,12 +4,55 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { CitationChip } from "../components/CitationChip";
 import { ReferenceWorkspace } from "../components/ReferenceWorkspace";
-import { installFixtureFetch } from "../test-data/fixtureFetch";
+import {
+  installCinematicFixtureFetch,
+  installFixtureFetch,
+} from "../test-data/fixtureFetch";
 import type {
   CutsceneSource,
   SideMainMatch,
   SourceQuest,
 } from "../types";
+
+const validVideoManifest = {
+  schemaVersion: 1,
+  catalogPath: "video-catalog.json",
+  byShotPathTemplate: "alignments/by-shot/{shotId}.json",
+};
+
+const validVideoCatalog = {
+  schemaVersion: 1,
+  videos: [
+    {
+      videoId: "video-a",
+      displayName: "边境灾祸录像",
+      relativePath: "主线录像/边境灾祸.mp4",
+      durationMs: 10_000,
+    },
+  ],
+};
+
+const validShotVideoReferences = {
+  schemaVersion: 1,
+  shotId: "shot-1-001",
+  videoStatus: "available",
+  reviewStatus: "reviewed",
+  videoReferences: [
+    {
+      videoId: "video-a",
+      segmentId: "seg-video-a-0001",
+      startMs: 1_000,
+      endMs: 5_000,
+      confidence: 0.95,
+      status: "high-confidence",
+      usage: "usable",
+      reviewStatus: "reviewed",
+      referenceFramePaths: [
+        "frames/video-a/seg-video-a-0001/first.jpg",
+      ],
+    },
+  ],
+};
 
 describe("citation and evidence interaction", () => {
   beforeEach(() => {
@@ -269,5 +312,635 @@ describe("citation and evidence interaction", () => {
     expect(
       screen.getByRole("link", { name: "打开支线电影剧本 S100" }),
     ).toHaveAttribute("href", "#/side/S100");
+  });
+});
+
+describe("cinematic reference disclosure", () => {
+  beforeEach(() => {
+    window.location.hash = "#/main/1";
+    Object.defineProperty(window, "innerWidth", {
+      configurable: true,
+      value: 1440,
+    });
+    vi.restoreAllMocks();
+    installCinematicFixtureFetch();
+  });
+
+  it("keeps desktop references and shot citations collapsed by default", async () => {
+    render(<App />);
+
+    await screen.findByRole("heading", {
+      name: "钥之石板与边境灾祸",
+    });
+    expect(
+      screen.getByRole("complementary", {
+        name: "剧情参考",
+        hidden: true,
+      }),
+    ).not.toBeVisible();
+    const disclosure = screen.getByRole("button", {
+      name: "查看本镜头参考",
+    });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.queryByRole("link", { name: "过场证据 C1" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("opens the exact cutscene reference and preserves its invoking shot", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    const disclosure = await screen.findByRole("button", {
+      name: "查看本镜头参考",
+    });
+    await user.click(disclosure);
+    const citation = screen.getByRole("link", {
+      name: "过场证据 C1",
+    });
+    await user.click(citation);
+
+    expect(
+      await screen.findByRole("complementary", { name: "剧情参考" }),
+    ).toBeVisible();
+    expect(window.location.hash).toContain("refType=cutscene");
+    expect(window.location.hash).toContain(
+      "item=C1%3Adialogue%3A0001",
+    );
+    expect(window.location.hash).toContain("shot=shot-1-001");
+    expect(
+      await screen.findByTestId("reference-C1:dialogue:0001"),
+    ).toBeVisible();
+  });
+
+  it("opens a direct reference URL on desktop without expanding inline citations", async () => {
+    window.location.hash =
+      "#/main/1?refType=cutscene&refId=C1&item=C1%3Adialogue%3A0001&shot=shot-1-001";
+
+    render(<App />);
+
+    expect(
+      await screen.findByRole("complementary", { name: "剧情参考" }),
+    ).toBeVisible();
+    expect(
+      await screen.findByTestId("reference-C1:dialogue:0001"),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "查看本镜头参考" }),
+    ).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("lazy-loads collapsed video timecodes and reference frames per shot", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    render(<App />);
+
+    await screen.findByRole("heading", {
+      name: "钥之石板与边境灾祸",
+    });
+    const disclosure = screen.getByRole("button", {
+      name: "查看本镜头视频参考",
+    });
+    expect(disclosure).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByText("00:01.000–00:05.000")).not.toBeInTheDocument();
+    expect(fetchSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining("story-data/video/manifest.json"),
+      expect.anything(),
+    );
+    expect(fetchSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining("story-data/video/video-catalog.json"),
+      expect.anything(),
+    );
+    expect(fetchSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining(
+        "story-data/video/alignments/by-shot/shot-1-001.json",
+      ),
+      expect.anything(),
+    );
+
+    await user.click(disclosure);
+
+    expect(disclosure).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByText("00:01.000–00:05.000")).toBeVisible();
+    expect(screen.getByText("高置信度 · 95% · 已复核")).toBeVisible();
+    expect(
+      screen.getByRole("heading", { name: "边境灾祸录像" }),
+    ).toBeVisible();
+    expect(screen.getByText("主线录像/边境灾祸.mp4")).toBeVisible();
+    expect(
+      screen.getByText(
+        "在源文件 主线录像/边境灾祸.mp4 中跳转至 00:01.000",
+      ),
+    ).toBeVisible();
+    const frame = screen.getByAltText(
+      "录像参考帧 1：边境灾祸录像 00:01.000–00:05.000",
+    );
+    expect(frame).toHaveAttribute(
+      "src",
+      expect.stringContaining(
+        "story-data/video/frames/video-a/seg-video-a-0001/first.jpg",
+      ),
+    );
+    expect(frame).toHaveAttribute("loading", "lazy");
+    expect(frame).toHaveAttribute("decoding", "async");
+    expect(frame).toHaveAttribute("width", "320");
+    expect(frame).toHaveAttribute("height", "180");
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining("story-data/video/manifest.json"),
+      expect.anything(),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining("story-data/video/video-catalog.json"),
+      expect.anything(),
+    );
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining(
+        "story-data/video/alignments/by-shot/shot-1-001.json",
+      ),
+      expect.anything(),
+    );
+    expect(screen.queryByRole("video")).not.toBeInTheDocument();
+
+    await user.click(disclosure);
+    await user.click(disclosure);
+    expect(
+      fetchSpy.mock.calls.filter(([input]) =>
+        String(input).includes("story-data/video/video-catalog.json"),
+      ),
+    ).toHaveLength(1);
+    expect(
+      fetchSpy.mock.calls.filter(([input]) =>
+        String(input).includes(
+          "story-data/video/alignments/by-shot/shot-1-001.json",
+        ),
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("announces delayed video-reference loading through a live status", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    const fixtureImplementation = fetchSpy.getMockImplementation();
+    expect(fixtureImplementation).toBeDefined();
+    let releaseShot: (() => void) | undefined;
+    const shotGate = new Promise<void>((resolve) => {
+      releaseShot = resolve;
+    });
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (
+        String(input).includes(
+          "story-data/video/alignments/by-shot/shot-1-001.json",
+        )
+      ) {
+        await shotGate;
+      }
+      return fixtureImplementation!(input, init);
+    });
+    render(<App />);
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "查看本镜头视频参考",
+      }),
+    );
+
+    const status = screen.getByRole("status");
+    expect(status).toHaveAttribute("aria-live", "polite");
+    expect(status).toHaveTextContent("正在读取录像参考…");
+
+    releaseShot?.();
+    expect(
+      await screen.findByRole("heading", { name: "边境灾祸录像" }),
+    ).toBeVisible();
+  });
+
+  it.each([
+    ["manifest", "story-data/video/manifest.json"],
+    ["catalog", "story-data/video/video-catalog.json"],
+    [
+      "shot shard",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+    ],
+  ])(
+    "evicts a rejected %s request and retries successfully",
+    async (_label, failedPath) => {
+      const user = userEvent.setup();
+      const fetchSpy = vi.mocked(globalThis.fetch);
+      const fixtureImplementation = fetchSpy.getMockImplementation();
+      expect(fixtureImplementation).toBeDefined();
+      let failed = false;
+      fetchSpy.mockImplementation(async (input, init) => {
+        if (!failed && String(input).includes(failedPath)) {
+          failed = true;
+          return new Response("Temporary failure", { status: 503 });
+        }
+        return fixtureImplementation!(input, init);
+      });
+      render(<App />);
+
+      const disclosure = await screen.findByRole("button", {
+        name: "查看本镜头视频参考",
+      });
+      await user.click(disclosure);
+
+      const error = await screen.findByRole("alert");
+      expect(error).toHaveTextContent("录像参考加载失败");
+      expect(error).toHaveAttribute("aria-live", "assertive");
+      await user.click(
+        screen.getByRole("button", { name: "重试读取录像参考" }),
+      );
+
+      expect(
+        await screen.findByRole("heading", { name: "边境灾祸录像" }),
+      ).toBeVisible();
+      expect(
+        fetchSpy.mock.calls.filter(([input]) =>
+          String(input).includes(failedPath),
+        ),
+      ).toHaveLength(2);
+    },
+  );
+
+  it("renders a valid empty shot shard without a load error", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    const fixtureImplementation = fetchSpy.getMockImplementation();
+    expect(fixtureImplementation).toBeDefined();
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (
+        String(input).includes(
+          "story-data/video/alignments/by-shot/shot-1-001.json",
+        )
+      ) {
+        return new Response(
+          JSON.stringify({
+            schemaVersion: 1,
+            shotId: "shot-1-001",
+            videoStatus: "missing",
+            reviewStatus: "unreviewed",
+            videoReferences: [],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+      return fixtureImplementation!(input, init);
+    });
+    render(<App />);
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "查看本镜头视频参考",
+      }),
+    );
+
+    expect(
+      await screen.findByText("本镜头暂无录像参考。"),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "重试读取录像参考" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("accepts generated Unicode and space-containing video paths", async () => {
+    const user = userEvent.setup();
+    const fetchSpy = vi.mocked(globalThis.fetch);
+    const fixtureImplementation = fetchSpy.getMockImplementation();
+    expect(fixtureImplementation).toBeDefined();
+    fetchSpy.mockImplementation(async (input, init) => {
+      const path = String(input);
+      if (path.includes("story-data/video/video-catalog.json")) {
+        return new Response(
+          JSON.stringify({
+            ...validVideoCatalog,
+            videos: [
+              {
+                ...validVideoCatalog.videos[0],
+                relativePath: "主线 录像/边境 灾祸.mp4",
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+      if (
+        path.includes(
+          "story-data/video/alignments/by-shot/shot-1-001.json",
+        )
+      ) {
+        return new Response(
+          JSON.stringify({
+            ...validShotVideoReferences,
+            videoReferences: [
+              {
+                ...validShotVideoReferences.videoReferences[0],
+                referenceFramePaths: [
+                  "frames/录像 A/关键 帧.jpeg",
+                ],
+              },
+            ],
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          },
+        );
+      }
+      return fixtureImplementation!(input, init);
+    });
+    render(<App />);
+
+    await user.click(
+      await screen.findByRole("button", {
+        name: "查看本镜头视频参考",
+      }),
+    );
+
+    expect(screen.getByText("主线 录像/边境 灾祸.mp4")).toBeVisible();
+    expect(
+      await screen.findByAltText(
+        "录像参考帧 1：边境灾祸录像 00:01.000–00:05.000",
+      ),
+    ).toHaveAttribute(
+      "src",
+      expect.stringContaining(
+        "story-data/video/frames/录像 A/关键 帧.jpeg",
+      ),
+    );
+  });
+
+  it.each([
+    [
+      "unsafe catalog path",
+      "story-data/video/manifest.json",
+      { ...validVideoManifest, catalogPath: "../private.json" },
+      "../private.json",
+    ],
+    [
+      "multiple shot placeholders",
+      "story-data/video/manifest.json",
+      {
+        ...validVideoManifest,
+        byShotPathTemplate:
+          "alignments/{shotId}/duplicate-{shotId}.json",
+      },
+      "{shotId}",
+    ],
+    [
+      "unsafe catalog source path",
+      "story-data/video/video-catalog.json",
+      {
+        ...validVideoCatalog,
+        videos: [
+          {
+            ...validVideoCatalog.videos[0],
+            relativePath: "../private.mp4",
+          },
+        ],
+      },
+      "../private.mp4",
+    ],
+    [
+      "non-array catalog videos",
+      "story-data/video/video-catalog.json",
+      { ...validVideoCatalog, videos: {} },
+      null,
+    ],
+    [
+      "out-of-range confidence",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            confidence: 1.1,
+          },
+        ],
+      },
+      null,
+    ],
+    [
+      "unsafe frame path",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            referenceFramePaths: ["../secret.jpg"],
+          },
+        ],
+      },
+      "../secret.jpg",
+    ],
+    [
+      "Windows-invalid colon in frame path",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            referenceFramePaths: ["frames/video-a/clip:stream.jpg"],
+          },
+        ],
+      },
+      "frames/video-a/clip:stream.jpg",
+    ],
+    [
+      "percent-encoded NUL in frame path",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            referenceFramePaths: ["frames/video-a/%00frame.jpg"],
+          },
+        ],
+      },
+      "frames/video-a/%00frame.jpg",
+    ],
+    [
+      "double-encoded traversal in frame path",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            referenceFramePaths: [
+              "frames/%252e%252e/secret.jpg",
+            ],
+          },
+        ],
+      },
+      "frames/%252e%252e/secret.jpg",
+    ],
+    [
+      "triple-encoded traversal in frame path",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            referenceFramePaths: [
+              "frames/%25252e%25252e/secret.jpg",
+            ],
+          },
+        ],
+      },
+      "frames/%25252e%25252e/secret.jpg",
+    ],
+    [
+      "quadruple-encoded traversal in frame path",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            referenceFramePaths: [
+              "frames/%2525252e%2525252e/secret.jpg",
+            ],
+          },
+        ],
+      },
+      "frames/%2525252e%2525252e/secret.jpg",
+    ],
+    [
+      "percent-encoded traversal in frame path",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            referenceFramePaths: ["frames/%2e%2e/secret.jpg"],
+          },
+        ],
+      },
+      "frames/%2e%2e/secret.jpg",
+    ],
+    [
+      "percent-encoded slash in frame path",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            referenceFramePaths: [
+              "frames/video-a%2Fsecret/frame.jpg",
+            ],
+          },
+        ],
+      },
+      "frames/video-a%2Fsecret/frame.jpg",
+    ],
+    [
+      "percent-encoded backslash in frame path",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            referenceFramePaths: [
+              "frames/video-a%5Csecret/frame.jpg",
+            ],
+          },
+        ],
+      },
+      "frames/video-a%5Csecret/frame.jpg",
+    ],
+    [
+      "malformed percent encoding in frame path",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      {
+        ...validShotVideoReferences,
+        videoReferences: [
+          {
+            ...validShotVideoReferences.videoReferences[0],
+            referenceFramePaths: ["frames/video-a/%ZZframe.jpg"],
+          },
+        ],
+      },
+      "frames/video-a/%ZZframe.jpg",
+    ],
+    [
+      "non-array video references",
+      "story-data/video/alignments/by-shot/shot-1-001.json",
+      { ...validShotVideoReferences, videoReferences: {} },
+      null,
+    ],
+  ])(
+    "rejects malformed video data for %s without escaping the story-data root",
+    async (_label, targetPath, malformedPayload, forbiddenPath) => {
+      const user = userEvent.setup();
+      const fetchSpy = vi.mocked(globalThis.fetch);
+      const fixtureImplementation = fetchSpy.getMockImplementation();
+      expect(fixtureImplementation).toBeDefined();
+      let servedMalformed = false;
+      fetchSpy.mockImplementation(async (input, init) => {
+        if (!servedMalformed && String(input).includes(targetPath)) {
+          servedMalformed = true;
+          return new Response(JSON.stringify(malformedPayload), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return fixtureImplementation!(input, init);
+      });
+      render(<App />);
+
+      await user.click(
+        await screen.findByRole("button", {
+          name: "查看本镜头视频参考",
+        }),
+      );
+
+      expect(await screen.findByRole("alert")).toHaveTextContent(
+        "录像参考加载失败",
+      );
+      expect(screen.queryByRole("img")).not.toBeInTheDocument();
+      if (forbiddenPath) {
+        expect(
+          fetchSpy.mock.calls.some(([input]) =>
+            String(input).includes(forbiddenPath),
+          ),
+        ).toBe(false);
+      }
+
+      await user.click(
+        screen.getByRole("button", { name: "重试读取录像参考" }),
+      );
+      expect(
+        await screen.findByRole("heading", { name: "边境灾祸录像" }),
+      ).toBeVisible();
+    },
+  );
+
+  it("omits video controls when the root manifest has no video entry", async () => {
+    vi.restoreAllMocks();
+    installCinematicFixtureFetch({ video: false });
+    render(<App />);
+
+    await screen.findByRole("heading", {
+      name: "钥之石板与边境灾祸",
+    });
+    expect(
+      screen.queryByRole("button", {
+        name: "查看本镜头视频参考",
+      }),
+    ).not.toBeInTheDocument();
   });
 });

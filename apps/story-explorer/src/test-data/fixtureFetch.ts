@@ -89,16 +89,48 @@ export function installFixtureFetch(options?: FixtureFetchOptions) {
   });
 }
 
+const cinematicMainStorylineIds = [
+  "0",
+  "1",
+  "2",
+  "3",
+  "4",
+  "4+19",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+  "10",
+  "11",
+  "12",
+  "13",
+  "14",
+  "15",
+  "16",
+  "17",
+  "18",
+  "19",
+  "19+20",
+  "20",
+];
+
 const cinematicManifest: ManifestV2 = {
   schemaVersion: 2,
   sourceDigest: "sha256:cinematic-fixture",
   main: {
     manifestPath: "main/manifest.json",
-    storylineCount: 1,
+    prologueCount: 1,
+    chapterCount: 23,
+    storylineCount: 22,
   },
   side: {
     manifestPath: "side/manifest.json",
     storyCount: 1,
+  },
+  video: {
+    manifestPath: "video/manifest.json",
+    available: true,
   },
   artifacts: {
     searchIndexPath: "search-index.json",
@@ -111,28 +143,77 @@ const cinematicManifest: ManifestV2 = {
   },
 };
 
+const cinematicVideoManifest = {
+  schemaVersion: 1,
+  catalogPath: "video-catalog.json",
+  byShotPathTemplate: "alignments/by-shot/{shotId}.json",
+};
+
+const cinematicVideoCatalog = {
+  schemaVersion: 1,
+  videos: [
+    {
+      videoId: "video-a",
+      displayName: "边境灾祸录像",
+      relativePath: "主线录像/边境灾祸.mp4",
+      durationMs: 10_000,
+    },
+  ],
+};
+
+const cinematicShotVideoReferences = {
+  schemaVersion: 1,
+  shotId: "shot-1-001",
+  videoStatus: "available",
+  reviewStatus: "reviewed",
+  videoReferences: [
+    {
+      videoId: "video-a",
+      segmentId: "seg-video-a-0001",
+      startMs: 1_000,
+      endMs: 5_000,
+      confidence: 0.95,
+      status: "high-confidence",
+      usage: "usable",
+      reviewStatus: "reviewed",
+      referenceFramePaths: [
+        "frames/video-a/seg-video-a-0001/first.jpg",
+      ],
+    },
+  ],
+};
+
 const cinematicMainManifest: MainManifest = {
   schemaVersion: 2,
   sourceDigest: cinematicManifest.sourceDigest,
   totals: {
-    mainQuests: "1 / 1",
-    mainStorylines: "1 / 1",
+    prologueChapters: "1 / 1",
+    mainQuests: "631 / 631",
+    mainStorylines: "22 / 22",
   },
   artifacts: {},
-  storylines: [
-    {
-      storylineId: "1",
-      groupIds: [1],
-      slug: "1",
-      displayTitle: "钥之石板与边境灾祸",
+  storylines: cinematicMainStorylineIds.map((storylineId) => {
+    const slug = storylineId.replaceAll("+", "-");
+    const prologue = storylineId === "0";
+    return {
+      storylineId,
+      chapterType: prologue ? "prologue" : "main",
+      groupIds: prologue ? [] : storylineId.split("+").map(Number),
+      slug,
+      displayTitle:
+        storylineId === "0"
+          ? "序幕：遗忘之地"
+          : storylineId === "1"
+            ? "钥之石板与边境灾祸"
+            : `故事线 ${storylineId}`,
       questCount: 1,
-      questIds: [1],
-      cutsceneCount: 1,
-      storyPath: "main/storylines/1.json",
-      jsonPath: "main/downloads/1.json",
-      markdownPath: "main/downloads/1.md",
-    },
-  ],
+      questIds: [prologue ? 101901 : Number(storylineId.split("+")[0])],
+      cutsceneCount: storylineId === "1" ? 1 : 0,
+      storyPath: `main/storylines/${slug}.json`,
+      jsonPath: `main/downloads/${slug}.json`,
+      markdownPath: `main/downloads/${slug}.md`,
+    };
+  }),
 };
 
 const cinematicSideManifest: SideManifest = {
@@ -174,6 +255,7 @@ const cinematicMainDocument: MainStoryDocument = {
   schemaVersion: 2,
   storyline: {
     storylineId: "1",
+    chapterType: "main",
     groupIds: [1],
     slug: "1",
     displayTitle: "钥之石板与边境灾祸",
@@ -237,6 +319,48 @@ const cinematicMainDocument: MainStoryDocument = {
     disposedEvidenceCount: 2,
   },
 };
+
+function cinematicDocumentFor(
+  entry: MainManifest["storylines"][number],
+): MainStoryDocument {
+  if (entry.storylineId === "1") {
+    return cinematicMainDocument;
+  }
+  const sceneSlug = entry.slug;
+  return {
+    ...cinematicMainDocument,
+    storyline: {
+      storylineId: entry.storylineId,
+      chapterType: entry.chapterType,
+      groupIds: entry.groupIds,
+      slug: entry.slug,
+      displayTitle: entry.displayTitle,
+    },
+    titleZh: entry.displayTitle,
+    synopsisZh:
+      entry.chapterType === "prologue"
+        ? "贝拉在遗忘之地为冒险家的命运揭开序幕。"
+        : `${entry.displayTitle}的电影剧情。`,
+    questIds: entry.questIds,
+    scenes: cinematicMainDocument.scenes.map((scene) => ({
+      ...scene,
+      sceneId: `scene-${sceneSlug}-001`,
+      questIds: entry.questIds,
+      shots: scene.shots.map((shot) => ({
+        ...shot,
+        shotId: `shot-${sceneSlug}-001`,
+        blocks: shot.blocks.map((block) => ({
+          ...block,
+          blockId: `block-${sceneSlug}-001`,
+          textZh:
+            entry.chapterType === "prologue"
+              ? "贝拉在光晕中现身，嘱托冒险家追随命运前行。"
+              : block.textZh,
+        })),
+      })),
+    })),
+  };
+}
 
 const cinematicSideDocument: SideStoryDocument = {
   schemaVersion: 2,
@@ -454,6 +578,7 @@ const cinematicAudit: FullAuditReport = {
   sourceDigest: cinematicManifest.sourceDigest,
   coverage: {
     quests: "4006 / 4006",
+    prologueChapters: "1 / 1",
     mainQuests: "631 / 631",
     mainStorylines: "22 / 22",
     classifiedNonMainQuests: "3375 / 3375",
@@ -478,13 +603,18 @@ const cinematicPayloads = new Map<string, unknown>([
   ["story-data/manifest.json", cinematicManifest],
   ["story-data/main/manifest.json", cinematicMainManifest],
   ["story-data/side/manifest.json", cinematicSideManifest],
-  ["story-data/main/storylines/1.json", cinematicMainDocument],
   ["story-data/side/stories/S100.json", cinematicSideDocument],
   ["story-data/quests/Q1.json", cinematicQuest1],
   ["story-data/quests/Q100.json", cinematicQuest100],
   ["story-data/cutscenes/C1.json", cinematicCutscene],
   ["story-data/search-index.json", cinematicSearchIndex],
   ["story-data/audit-report.json", cinematicAudit],
+  ["story-data/video/manifest.json", cinematicVideoManifest],
+  ["story-data/video/video-catalog.json", cinematicVideoCatalog],
+  [
+    "story-data/video/alignments/by-shot/shot-1-001.json",
+    cinematicShotVideoReferences,
+  ],
   ["story-data/matches/by-main/1.json", cinematicMatchShard],
   [
     "story-data/matches/by-side/S100.json",
@@ -492,7 +622,20 @@ const cinematicPayloads = new Map<string, unknown>([
   ],
 ]);
 
-export function installCinematicFixtureFetch() {
+for (const entry of cinematicMainManifest.storylines) {
+  cinematicPayloads.set(
+    `story-data/${entry.storyPath}`,
+    cinematicDocumentFor(entry),
+  );
+}
+
+interface CinematicFixtureFetchOptions {
+  video?: boolean;
+}
+
+export function installCinematicFixtureFetch(
+  options?: CinematicFixtureFetchOptions,
+) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
     const rawUrl =
       typeof input === "string"
@@ -502,7 +645,10 @@ export function installCinematicFixtureFetch() {
           : input.url;
     const url = new URL(rawUrl, "http://localhost/");
     const key = url.pathname.replace(/^\/+/, "");
-    const payload = cinematicPayloads.get(key);
+    const payload =
+      key === "story-data/manifest.json" && options?.video === false
+        ? { ...cinematicManifest, video: undefined }
+        : cinematicPayloads.get(key);
     if (payload === undefined) {
       return new Response("Not found", { status: 404 });
     }

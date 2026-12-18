@@ -163,6 +163,80 @@ def validate_story_source(value: Any) -> dict[str, Any]:
             character_ids,
             label="character",
         )
+        zone_evidence = quest.get("zoneEvidence", [])
+        if not isinstance(zone_evidence, list):
+            raise ValueError("zoneEvidence must be a list")
+        trusted_zone_ids: set[int] = set()
+        for item in zone_evidence:
+            if not isinstance(item, dict):
+                raise ValueError("zoneEvidence item must be an object")
+            zone_id = item.get("zoneId")
+            sources = item.get("sources")
+            if (
+                not isinstance(zone_id, int)
+                or isinstance(zone_id, bool)
+                or zone_id <= 0
+            ):
+                raise ValueError("zoneEvidence zoneId must be positive")
+            if (
+                not isinstance(sources, list)
+                or not sources
+                or any(
+                    not isinstance(source, str) or not source
+                    for source in sources
+                )
+            ):
+                raise ValueError("zoneEvidence sources must be non-empty")
+            if set(sources) & {
+                "quest-zone-table",
+                "scene-replay-condition",
+                "confirmed-cutscene",
+            }:
+                trusted_zone_ids.add(zone_id)
+
+        _require_resolved(
+            quest.get("dungeonNarrativeQuestIds", []),
+            quest_ids,
+            label="dungeon narrative quest",
+        )
+        dungeon_links = quest.get("dungeonNarrativeLinks", [])
+        if not isinstance(dungeon_links, list):
+            raise ValueError("dungeonNarrativeLinks must be a list")
+        for link in dungeon_links:
+            if not isinstance(link, dict):
+                raise ValueError("dungeon narrative link must be an object")
+            if link.get("zoneId") not in trusted_zone_ids:
+                raise ValueError(
+                    "dungeon narrative link requires trusted zone provenance"
+                )
+            if link.get("confidence") not in {
+                "confirmed",
+                "supported",
+                "candidate",
+            }:
+                raise ValueError("invalid dungeon narrative confidence")
+            reasons = link.get("reasons")
+            if (
+                not isinstance(reasons, list)
+                or not reasons
+                or any(
+                    not isinstance(reason, str) or not reason
+                    for reason in reasons
+                )
+            ):
+                raise ValueError(
+                    "dungeon narrative link reasons must be non-empty"
+                )
+            _require_resolved(
+                link.get("initialQuestIds", []),
+                quest_ids,
+                label="dungeon initial quest",
+            )
+            _require_resolved(
+                link.get("questIds", []),
+                quest_ids,
+                label="dungeon narrative quest",
+            )
         for evidence in quest.get("evidence", []):
             if not isinstance(evidence, dict):
                 raise ValueError("quest evidence must be an object")

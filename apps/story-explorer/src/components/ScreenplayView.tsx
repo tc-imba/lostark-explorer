@@ -15,16 +15,21 @@ import type {
   ScreenplayBlock,
   ScreenplayBlockType,
   SideStoryDocument,
+  ShotVideoReferenceData,
+  ShotVideoReference,
+  VideoCatalogEntry,
   SourceQuest,
   SourceReference,
   StorylineDocument,
 } from "../types";
 import { buildStoryHash } from "../lib/routes";
+import { storyDataUrl } from "../lib/staticData";
 import { CitationChip } from "./CitationChip";
 
 const blockLabels: Record<ScreenplayBlockType, string> = {
   action: "动作",
   dialogue: "对白",
+  discontinuity: "剧情断点",
   fact: "事实",
   choice: "选择",
   visual: "画面",
@@ -40,6 +45,10 @@ const adaptationLabels: Record<AdaptationKind, string> = {
   "inferred-action": "推断动作",
   "inferred-setting": "推断场景",
   "inferred-character": "推断角色",
+  "connective-prose": "连接叙述",
+  "discontinuity-marker": "断点标注",
+  "screenplay-action": "动作改编",
+  "screenplay-prose": "剧本改编",
   other: "其他",
 };
 
@@ -450,10 +459,14 @@ function LegacyScreenplayView({
 interface CinematicScreenplayViewProps {
   document: MainStoryDocument | SideStoryDocument;
   activeShotId?: string;
+  loadVideoReferences?: (
+    shotId: string,
+  ) => Promise<ShotVideoReferenceData | null>;
   renderCitation: (
     reference: SourceReference,
     shotId?: string,
   ) => ReactNode;
+  videoAssetBasePath?: string;
 }
 
 function sourceReference(evidenceId: string): SourceReference | null {
@@ -474,10 +487,224 @@ function sourceReference(evidenceId: string): SourceReference | null {
   return null;
 }
 
+const videoStatusLabels: Record<ShotVideoReference["status"], string> = {
+  "high-confidence": "高置信度",
+  candidate: "候选",
+  unresolved: "待确认",
+};
+
+const videoReviewLabels: Record<
+  ShotVideoReference["reviewStatus"],
+  string
+> = {
+  reviewed: "已复核",
+  unreviewed: "未复核",
+};
+
+const videoUsageLabels: Record<ShotVideoReference["usage"], string> = {
+  usable: "可用",
+  commentary: "含解说",
+  "gameplay-heavy": "玩法画面",
+  unresolved: "待确认",
+};
+
+function formatVideoTimecode(milliseconds: number): string {
+  const minutes = Math.floor(milliseconds / 60_000);
+  const seconds = Math.floor((milliseconds % 60_000) / 1_000);
+  const remainder = milliseconds % 1_000;
+  return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(
+    2,
+    "0",
+  )}.${String(remainder).padStart(3, "0")}`;
+}
+
+function videoSourceTitle(
+  source: VideoCatalogEntry | undefined,
+  videoId: string,
+): string {
+  const explicit = source?.displayName?.trim() || source?.title?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  const filename = source?.relativePath.split("/").at(-1);
+  return filename?.replace(/\.[^.]+$/, "") || videoId;
+}
+
+function ShotVideoReferencesDisclosure({
+  assetBasePath,
+  loadReferences,
+  shotId,
+}: {
+  assetBasePath: string;
+  loadReferences: (
+    shotId: string,
+  ) => Promise<ShotVideoReferenceData | null>;
+  shotId: string;
+}) {
+  const [references, setReferences] = useState<
+    ShotVideoReferenceData | null | undefined
+  >(undefined);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+
+  const load = () => {
+    if (loading || (references !== undefined && !loadError)) {
+      return;
+    }
+    setLoadError(false);
+    setLoading(true);
+    void loadReferences(shotId)
+      .then((value) => {
+        setReferences(value);
+        setLoadError(false);
+      })
+      .catch(() => {
+        setReferences(undefined);
+        setLoadError(true);
+      })
+      .finally(() => setLoading(false));
+  };
+
+  return (
+    <Collapsible.Root
+      className="shot-references shot-video-references"
+      onOpenChange={(open) => {
+        if (open) {
+          load();
+        }
+      }}
+    >
+      <Collapsible.Trigger className="shot-references-trigger">
+        <span>查看本镜头视频参考</span>
+        <ChevronDown aria-hidden="true" size={15} />
+      </Collapsible.Trigger>
+      <Collapsible.Content className="shot-video-references-content">
+        {loading ? (
+          <p
+            aria-live="polite"
+            className="video-reference-note"
+            role="status"
+          >
+            正在读取录像参考…
+          </p>
+        ) : null}
+        {!loading && loadError ? (
+          <div
+            aria-live="assertive"
+            className="video-reference-error"
+            role="alert"
+          >
+            <p>录像参考加载失败，请重试。</p>
+            <button
+              className="video-reference-retry"
+              onClick={load}
+              type="button"
+            >
+              重试读取录像参考
+            </button>
+          </div>
+        ) : null}
+        {!loading &&
+        !loadError &&
+        references?.references.videoReferences.length
+          ? references.references.videoReferences.map(
+              (reference, referenceIndex) => {
+                const source = references.catalog.videos.find(
+                  (video) => video.videoId === reference.videoId,
+                );
+                const startTimecode = formatVideoTimecode(reference.startMs);
+                const endTimecode = formatVideoTimecode(reference.endMs);
+                const sourceTitle = videoSourceTitle(
+                  source,
+                  reference.videoId,
+                );
+                return (
+                  <article
+                    className="video-reference-card"
+                    key={reference.segmentId}
+                  >
+                    <h3 className="video-reference-title">
+                      {sourceTitle}
+                    </h3>
+                    <div className="video-reference-heading">
+                      <strong>
+                        {startTimecode}–{endTimecode}
+                      </strong>
+                      <span>
+                        {videoStatusLabels[reference.status]} ·{" "}
+                        {Math.round(reference.confidence * 100)}% ·{" "}
+                        {videoReviewLabels[reference.reviewStatus]}
+                      </span>
+                    </div>
+                    {source ? (
+                      <>
+                        <p className="video-reference-path">
+                          {source.relativePath}
+                        </p>
+                        <p className="video-reference-note">
+                          在源文件 {source.relativePath} 中跳转至{" "}
+                          {startTimecode}
+                        </p>
+                      </>
+                    ) : (
+                      <p className="video-reference-note">
+                        来源标识：{reference.videoId}
+                      </p>
+                    )}
+                    <p className="video-reference-note">
+                      用途：{videoUsageLabels[reference.usage]}
+                    </p>
+                    <div className="video-reference-frames">
+                      {reference.referenceFramePaths.map(
+                        (framePath, frameIndex) => {
+                          const frameNumber =
+                            references.references.videoReferences
+                              .slice(0, referenceIndex)
+                              .reduce(
+                                (count, item) =>
+                                  count + item.referenceFramePaths.length,
+                                0,
+                              ) +
+                            frameIndex +
+                            1;
+                          return (
+                            <img
+                              alt={`录像参考帧 ${frameNumber}：${sourceTitle} ${startTimecode}–${endTimecode}`}
+                              decoding="async"
+                              height={180}
+                              key={framePath}
+                              loading="lazy"
+                              src={storyDataUrl(
+                                `${assetBasePath}${framePath}`,
+                              )}
+                              width={320}
+                            />
+                          );
+                        },
+                      )}
+                    </div>
+                  </article>
+                );
+              },
+            )
+          : null}
+        {!loading &&
+        !loadError &&
+        references !== undefined &&
+        !references?.references.videoReferences.length ? (
+          <p className="video-reference-note">本镜头暂无录像参考。</p>
+        ) : null}
+      </Collapsible.Content>
+    </Collapsible.Root>
+  );
+}
+
 function CinematicScreenplayView({
   document: screenplay,
   activeShotId,
+  loadVideoReferences,
   renderCitation,
+  videoAssetBasePath = "",
 }: CinematicScreenplayViewProps) {
   const isMain = "storyline" in screenplay;
   const storyId = isMain
@@ -486,6 +713,10 @@ function CinematicScreenplayView({
   const summary = isMain
     ? screenplay.synopsisZh
     : screenplay.shortSummaryZh;
+  const mainLabel =
+    isMain && screenplay.storyline.chapterType === "prologue"
+      ? "PROLOGUE"
+      : "MAIN STORY";
 
   useEffect(() => {
     if (!activeShotId) {
@@ -502,7 +733,7 @@ function CinematicScreenplayView({
     <main className="screenplay cinematic-screenplay" aria-label="完整剧本">
       <header className="story-header">
         <p className="eyebrow">
-          {isMain ? "MAIN STORY" : "SIDE STORY"} {storyId} · 电影剧本
+          {isMain ? mainLabel : "SIDE STORY"} {storyId} · 电影剧本
         </p>
         <h1>{screenplay.titleZh}</h1>
         <p className="story-synopsis">{summary}</p>
@@ -551,82 +782,116 @@ function CinematicScreenplayView({
               场景 {String(scene.sequence).padStart(2, "0")}
             </div>
             <h2>{scene.headingZh}</h2>
-            {scene.shots.map((shot) => (
-              <article
-                className="cinematic-shot"
-                data-search-highlight={
-                  activeShotId === shot.shotId ? "true" : undefined
-                }
-                data-testid={`shot-${shot.shotId}`}
-                id={shot.shotId}
-                key={shot.shotId}
-                tabIndex={-1}
+            {scene.transition ? (
+              <div
+                className={`scene-transition transition-${scene.transition.status}`}
               >
-                <div className="shot-heading">
-                  镜头 {String(shot.sequence).padStart(2, "0")}
-                </div>
-                <div
-                  className="shot-characters"
-                  aria-label="出场角色分析"
+                {scene.transition.status === "discontinuous"
+                  ? `【剧情断点：${scene.transition.textZh}】`
+                  : scene.transition.textZh}
+              </div>
+            ) : null}
+            {scene.shots.map((shot) => {
+              const references = shot.blocks.flatMap((block) =>
+                block.provenance.evidenceIds.flatMap((evidenceId) => {
+                  const reference = sourceReference(evidenceId);
+                  return reference ? [{ evidenceId, reference }] : [];
+                }),
+              );
+              return (
+                <article
+                  className="cinematic-shot"
+                  data-search-highlight={
+                    activeShotId === shot.shotId ? "true" : undefined
+                  }
+                  data-testid={`shot-${shot.shotId}`}
+                  id={shot.shotId}
+                  key={shot.shotId}
+                  tabIndex={-1}
                 >
-                  {shot.characterAssessment === "none-visible" ? (
-                    <span className="character-label none-visible">
-                      无可见角色
-                    </span>
-                  ) : (
-                    shot.characters.map((character) => {
-                      const label =
-                        character.status === "inferred"
-                          ? `${character.displayName}（推测，${Math.round(
-                              character.confidence * 100,
-                            )}%）`
-                          : character.status === "unknown"
-                            ? "未知角色"
-                            : character.displayName;
-                      return (
-                        <span
-                          className={`character-label ${character.status}`}
-                          key={`${shot.shotId}-${character.characterId}-${label}`}
-                          title={character.rationaleZh}
-                        >
-                          {label}
-                        </span>
-                      );
-                    })
-                  )}
-                </div>
-                {shot.blocks.map((block) => (
+                  <div className="shot-heading">
+                    镜头 {String(shot.sequence).padStart(2, "0")}
+                  </div>
                   <div
-                    className={`screenplay-block block-${block.type}`}
-                    id={block.blockId}
-                    key={block.blockId}
+                    className="shot-characters"
+                    aria-label="出场角色分析"
                   >
-                    <div className="block-meta">
-                      <span className="block-type">
-                        {blockLabels[block.type]}
+                    {shot.characterAssessment === "none-visible" ? (
+                      <span className="character-label none-visible">
+                        无可见角色
                       </span>
-                      {block.provenance.mode === "verbatim" ? (
-                        <span className="muted-badge">过场原文</span>
+                    ) : (
+                      shot.characters.map((character) => {
+                        const label =
+                          character.status === "inferred"
+                            ? `${character.displayName}（推测，${Math.round(
+                                character.confidence * 100,
+                              )}%）`
+                            : character.status === "unknown"
+                              ? "未知角色"
+                              : character.displayName;
+                        return (
+                          <span
+                            className={`character-label ${character.status}`}
+                            key={`${shot.shotId}-${character.characterId}-${label}`}
+                            title={character.rationaleZh}
+                          >
+                            {label}
+                          </span>
+                        );
+                      })
+                    )}
+                  </div>
+                  {shot.blocks.map((block) => (
+                    <div
+                      className={`screenplay-block block-${block.type}`}
+                      id={block.blockId}
+                      key={block.blockId}
+                    >
+                      <div className="block-meta">
+                        <span className="block-type">
+                          {blockLabels[block.type]}
+                        </span>
+                        {block.provenance.mode === "verbatim" ? (
+                          <span className="muted-badge">过场原文</span>
+                        ) : null}
+                        {block.provenance.mode === "adapted" ? (
+                          <span className="muted-badge">证据改编</span>
+                        ) : null}
+                      </div>
+                      {block.speakerZh ? (
+                        <div className="dialogue-speaker">
+                          {block.speakerZh}
+                        </div>
                       ) : null}
-                      {block.provenance.mode === "adapted" ? (
-                        <span className="muted-badge">证据改编</span>
-                      ) : null}
+                      <p className="block-text">{block.textZh}</p>
                     </div>
-                    <p className="block-text">{block.textZh}</p>
-                    <div className="block-citations">
-                      {block.provenance.evidenceIds.map((evidenceId) => {
-                        const reference = sourceReference(evidenceId);
-                        return reference ? (
+                  ))}
+                  {references.length ? (
+                    <Collapsible.Root className="shot-references">
+                      <Collapsible.Trigger className="shot-references-trigger">
+                        <span>查看本镜头参考</span>
+                        <ChevronDown aria-hidden="true" size={15} />
+                      </Collapsible.Trigger>
+                      <Collapsible.Content className="shot-references-content">
+                        {references.map(({ evidenceId, reference }) => (
                           <span key={evidenceId}>
                             {renderCitation(reference, shot.shotId)}
                           </span>
-                        ) : null;
-                      })}
-                    </div>
-                  </div>
-                ))}
-              </article>
-            ))}
+                        ))}
+                      </Collapsible.Content>
+                    </Collapsible.Root>
+                  ) : null}
+                  {loadVideoReferences ? (
+                    <ShotVideoReferencesDisclosure
+                      assetBasePath={videoAssetBasePath}
+                      loadReferences={loadVideoReferences}
+                      shotId={shot.shotId}
+                    />
+                  ) : null}
+                </article>
+              );
+            })}
           </section>
         ))}
       </div>

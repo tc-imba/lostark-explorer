@@ -20,6 +20,7 @@ def table_catalog_fixture() -> StoryTableCatalog:
     return StoryTableCatalog(
         scene_replays={},
         quest_zones={},
+        dungeon_initial_quests={},
         quest_alternates={},
         quest_policies={},
         npc_rows={

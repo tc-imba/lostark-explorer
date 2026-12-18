@@ -24,7 +24,7 @@ export function MainNavigation({
 
   return (
     <div className="main-navigation">
-      <p className="eyebrow">{storylines.length} MAIN STORYLINES</p>
+      <p className="eyebrow">{storylines.length} CHAPTERS</p>
       <ol className="storyline-list">
         {storylines.map((entry) => (
           <li key={entry.storylineId}>

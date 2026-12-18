@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -14,36 +15,56 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Sequence
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
+
+from tools.story_publication import (
+    atomic_promote_many,
+    publication_release_lock_path,
+    repository_release_lock,
+)
 
 from .cache import DigestCache, canonical_json_bytes, digest_value
 from .export import (
-    atomic_promote,
-    atomic_promote_many,
     candidate_tree_digest,
     export_candidate,
     export_full_candidate,
     export_main_candidate,
     export_side_candidate,
     file_digest,
-    publication_release_lock_path,
     production_tree_digest,
-    repository_release_lock,
     render_storyline_markdown,
     scan_bytes_for_secrets,
     scan_for_secrets,
+    _video_dataset_is_available,
+    _video_manifest_story_snapshot_digest,
+    _story_snapshot_digest,
 )
-from .corpus import build_main_corpus, storyline_sort_key
+from .corpus import build_main_corpus, clean_text, storyline_sort_key
+from .chronology import (
+    CHRONOLOGY_POLICY_VERSION,
+    assess_transition,
+    classify_temporal_role,
+    load_chronology_overrides,
+)
+from .chronology_audit import audit_chronology
 from .main_prompts import (
     MAIN_POLICY_VERSION,
     MAIN_PROMPT_VERSION,
     validate_main_assembly,
 )
 from .main_screenplay import build_main_document, index_main_evidence
-from .main_validation import validate_all_main, validate_main_story
+from .main_validation import (
+    validate_all_main,
+    validate_main_chapter_declaration,
+    validate_main_manifest_declaration,
+    validate_main_manifest_documents,
+    validate_main_story,
+)
+from .narrative_timeline import build_narrative_events
 from .narrative_filter import (
     NARRATIVE_FILTER_VERSION,
     classify_evidence,
+    contains_gameplay_instruction,
 )
 from .prompts import (
     ADAPTATION_POLICY_VERSION,
@@ -104,7 +125,7 @@ MAIN_STORYLINE_TITLES = {
     "19+20": "寻找命运方舟：走向命运之日",
     "20": "秩序与混沌之后：继承意志，继续前行",
 }
-MAIN_ASSEMBLY_VERSION = "main-deterministic-v2"
+MAIN_ASSEMBLY_VERSION = "main-deterministic-v6"
 SIDE_ASSEMBLY_VERSION = "side-deterministic-v1"
 SIDE_MATCH_VERSION = "side-match-v2"
 _SIDE_NARRATIVE_CATEGORIES = {
@@ -153,6 +174,7 @@ class StoryPipeline:
             dict[str, Any],
         ]
         | None = None,
+        chronology_overrides: Mapping[str, dict[str, Any]] | None = None,
     ) -> None:
         self.corpus = corpus
         self.metadata_generator = metadata_generator
@@ -180,6 +202,18 @@ class StoryPipeline:
         self.settings_version = settings_version
         self.adaptation_policy_version = adaptation_policy_version
         self.main_assembly_generator = main_assembly_generator
+        loaded_chronology_overrides = (
+            load_chronology_overrides()
+            if chronology_overrides is None
+            else chronology_overrides
+        )
+        self.chronology_overrides = {
+            str(evidence_id): dict(value)
+            for evidence_id, value in loaded_chronology_overrides.items()
+        }
+        self.chronology_overrides_digest = digest_value(
+            self.chronology_overrides
+        )
         self.main_character_index = {
             str(character.get("characterId")): character
             for character in self.corpus.get("characters") or []
@@ -212,6 +246,14 @@ class StoryPipeline:
         }
         self.quest_index = {
             quest["questId"]: quest for quest in self.corpus["quests"]
+        }
+        self.prologue_quest_index = {
+            quest["questId"]: quest
+            for quest in self.corpus.get("prologueQuests") or []
+        }
+        self.supporting_quest_index = {
+            quest["questId"]: quest
+            for quest in self.corpus.get("supportingQuests") or []
         }
         evidence_count = sum(
             len(quest.get("evidence") or []) for quest in self.corpus["quests"]
@@ -360,35 +402,73 @@ class StoryPipeline:
     def invalidate_storyline_cache(self, storyline_id: str) -> bool:
         return self.cache.delete(self.cache_key_for_storyline(storyline_id))
 
-    def _main_story_parts(
+    def _main_chapter_parts(
         self,
-        storyline_id: str,
+        chapter_id: str,
     ) -> tuple[
         dict[str, Any],
         list[dict[str, Any]],
         list[dict[str, Any]],
     ]:
-        storyline = next(
+        chapter_id = str(chapter_id)
+        prologue = next(
+            (
+                item
+                for item in self.corpus.get("prologues") or []
+                if isinstance(item, dict)
+                if str(item["storylineId"]) == chapter_id
+            ),
+            None,
+        )
+        storyline = prologue or next(
             (
                 item
                 for item in self.corpus.get("storylines") or []
-                if str(item["storylineId"]) == storyline_id
+                if str(item["storylineId"]) == chapter_id
             ),
             None,
         )
         if storyline is None:
-            raise RuntimeError(f"requested storyline does not exist: {storyline_id}")
-        quest_ids = set(storyline.get("questIds") or [])
+            raise RuntimeError(
+                f"requested storyline does not exist: {chapter_id}"
+            )
+        primary_index = (
+            self.prologue_quest_index if prologue is not None else self.quest_index
+        )
+        supporting_index = (
+            self.prologue_quest_index
+            if prologue is not None
+            else self.supporting_quest_index
+        )
         quests = [
-            quest
-            for quest in self.corpus.get("quests") or []
-            if quest.get("questId") in quest_ids
+            primary_index[quest_id]
+            for quest_id in storyline.get("questIds") or []
+            if quest_id in primary_index
         ]
-        quest_order = {
-            quest_id: index
-            for index, quest_id in enumerate(storyline.get("questIds") or [])
-        }
-        quests.sort(key=lambda item: quest_order[item["questId"]])
+        supporting_ids = set(storyline.get("supportingQuestIds") or [])
+        ordered_quests: list[dict[str, Any]] = []
+        consumed_supporting: set[int] = set()
+        for quest in quests:
+            ordered_quests.append(quest)
+            for supporting_id in (
+                quest.get("dungeonNarrativeQuestIds") or []
+            ):
+                supporting = supporting_index.get(int(supporting_id))
+                if (
+                    supporting is not None
+                    and supporting_id in supporting_ids
+                    and supporting_id not in consumed_supporting
+                ):
+                    ordered_quests.append(supporting)
+                    consumed_supporting.add(int(supporting_id))
+        for supporting_id in storyline.get("supportingQuestIds") or []:
+            if supporting_id in consumed_supporting:
+                continue
+            supporting = supporting_index.get(int(supporting_id))
+            if supporting is not None:
+                ordered_quests.append(supporting)
+                consumed_supporting.add(int(supporting_id))
+        quests = ordered_quests
         cutscene_ids = {
             cutscene_id
             for quest in quests
@@ -402,6 +482,17 @@ class StoryPipeline:
         cutscenes.sort(key=lambda item: str(item["cutsceneId"]))
         return storyline, quests, cutscenes
 
+    def _main_story_parts(
+        self,
+        storyline_id: str,
+    ) -> tuple[
+        dict[str, Any],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+    ]:
+        """Backward-compatible alias for chapter-aware main lookup."""
+        return self._main_chapter_parts(storyline_id)
+
     def _main_source(
         self,
         storyline: dict[str, Any],
@@ -409,11 +500,6 @@ class StoryPipeline:
         cutscenes: list[dict[str, Any]],
     ) -> dict[str, Any]:
         evidence_index = index_main_evidence(quests, cutscenes)
-        narrative_ids = [
-            evidence_id
-            for evidence_id, item in evidence_index.items()
-            if classify_evidence(item).destination == "narrative"
-        ]
         cutscene_order = {
             str(cutscene["cutsceneId"]): [
                 str(entry["evidenceId"])
@@ -424,35 +510,127 @@ class StoryPipeline:
             ]
             for cutscene in cutscenes
         }
-        return {
-            "sourceDigest": digest_value(
-                {
-                    "enrichedSourceDigest": self.corpus.get("sourceDigest"),
-                    "storyline": storyline,
-                    "quests": quests,
-                    "cutscenes": cutscenes,
+        main_quest_ids = set(storyline.get("questIds") or [])
+        main_quests = [
+            quest
+            for quest in quests
+            if quest.get("questId") in main_quest_ids
+        ]
+        supporting_quests = [
+            quest
+            for quest in quests
+            if quest.get("questId") not in main_quest_ids
+        ]
+        chapter_id = str(storyline["storylineId"])
+        narrative_events = build_narrative_events(
+            storyline,
+            main_quests,
+            supporting_quests,
+            cutscenes,
+            destination_chapter_id=chapter_id,
+            chronology_overrides=self.chronology_overrides,
+        )
+        narrative_ids: list[str] = []
+        event_by_evidence: dict[str, dict[str, Any]] = {}
+        for event in narrative_events:
+            for evidence_id_value in event.get("evidenceIds") or []:
+                evidence_id = str(evidence_id_value)
+                event_by_evidence[evidence_id] = event
+                if (
+                    str(event.get("chapterId")) == chapter_id
+                    and event.get("visibleInScreenplay") is True
+                    and event.get("temporalRole") != "conflicting"
+                    and evidence_id in evidence_index
+                    and classify_evidence(
+                        evidence_index[evidence_id]
+                    ).destination
+                    == "narrative"
+                    and evidence_id not in narrative_ids
+                ):
+                    narrative_ids.append(evidence_id)
+
+        chronology_dispositions: dict[str, dict[str, Any]] = {}
+        for evidence_id, item in evidence_index.items():
+            event = event_by_evidence.get(evidence_id)
+            temporal = classify_temporal_role(
+                item,
+                overrides=self.chronology_overrides,
+            )
+            if (
+                temporal["role"] == "conflicting"
+                or (
+                    event is not None
+                    and event.get("visibleInScreenplay") is False
+                )
+            ):
+                chronology_dispositions[evidence_id] = {
+                    "destination": "reference-only",
+                    "reasonZh": (
+                        "来源时序与更强证据冲突，未进入可见剧本。"
+                    ),
+                    "chronologyStatus": "source-chronology-conflict",
                 }
-            ),
+                continue
+            if classify_evidence(item).destination != "narrative":
+                continue
+            destination = temporal["destinationChapterId"]
+            if destination is not None and destination != chapter_id:
+                override = self.chronology_overrides.get(evidence_id) or {}
+                chronology_dispositions[evidence_id] = {
+                    "destination": "reference-only",
+                    "reasonZh": str(
+                        override.get("reasonZh")
+                        or (
+                            "来源时序将该证据重定向至章节"
+                            f"{destination}，未进入当前可见剧本。"
+                        )
+                    ),
+                    "chronologyStatus": (
+                        f"redirected-to-chapter-{destination}"
+                    ),
+                }
+
+        source_digest_payload = {
+            "enrichedSourceDigest": self.corpus.get("sourceDigest"),
+            "storyline": storyline,
+            "quests": quests,
+            "cutscenes": cutscenes,
+            "narrativeEvents": narrative_events,
+            "chronologyPolicyVersion": CHRONOLOGY_POLICY_VERSION,
+            "chronologyOverridesDigest": self.chronology_overrides_digest,
+        }
+        return {
+            "sourceDigest": digest_value(source_digest_payload),
             "evidenceIndex": evidence_index,
             "narrativeEvidenceIds": narrative_ids,
             "cutsceneDialogueOrder": cutscene_order,
+            "narrativeEvents": narrative_events,
+            "chronologyDispositionMap": chronology_dispositions,
+            "chronologyPolicyVersion": CHRONOLOGY_POLICY_VERSION,
+            "chronologyOverridesDigest": self.chronology_overrides_digest,
         }
 
     def cache_key_for_main_storyline(self, storyline_id: str) -> str:
-        storyline, quests, cutscenes = self._main_story_parts(storyline_id)
+        storyline, quests, cutscenes = self._main_chapter_parts(storyline_id)
+        source = self._main_source(storyline, quests, cutscenes)
         return self.cache.make_key(
             "main-assembly",
             {
-                "enrichedSourceDigest": self.corpus.get("sourceDigest"),
-                "storyline": storyline,
-                "quests": quests,
-                "cutscenes": cutscenes,
+                "sourceDigest": source["sourceDigest"],
+                "narrativeEvents": source["narrativeEvents"],
+                "chronologyOverridesDigest": (
+                    self.chronology_overrides_digest
+                ),
             },
             {
                 "promptVersion": MAIN_PROMPT_VERSION,
                 "policyVersion": MAIN_POLICY_VERSION,
                 "assemblyVersion": MAIN_ASSEMBLY_VERSION,
                 "narrativeFilterVersion": NARRATIVE_FILTER_VERSION,
+                "chronologyPolicyVersion": CHRONOLOGY_POLICY_VERSION,
+                "chronologyOverridesDigest": (
+                    self.chronology_overrides_digest
+                ),
                 "model": self.model,
             },
         )
@@ -593,6 +771,604 @@ class StoryPipeline:
                     supporting_ids.append(evidence_id)
         return proposals, supporting_ids
 
+    @staticmethod
+    def _main_is_dialogue(item: dict[str, Any]) -> bool:
+        return str(item.get("kind") or "") in {
+            "balloon",
+            "choice",
+            "dialogue",
+            "talk",
+        } or (
+            item.get("sourceType") == "cutscene"
+            and item.get("kind") == "dialogue"
+        )
+
+    @staticmethod
+    def _main_action_sentence(text: str, kind: str) -> str:
+        value = clean_text(text).replace("阿曼", "艾伦").strip()
+        if not value:
+            return ""
+        value = value.replace("你们", "众人").replace("你", "冒险家")
+        if kind in {"stageObjective", "storyNode"}:
+            cliff = re.fullmatch(r"营救挂在悬崖上的(.+)", value)
+            if cliff:
+                return (
+                    f"冒险家冲到悬崖边，一把将挂在悬崖上的"
+                    f"{cliff.group(1)}拽了上来。"
+                )
+            carriage = re.fullmatch(
+                r"乘坐(.+?)的马车前往(.+)",
+                value,
+            )
+            if carriage:
+                return (
+                    f"冒险家与{carriage.group(1)}乘上马车，"
+                    f"沿山路驶向{carriage.group(2)}。"
+                )
+            protect = re.fullmatch(r"从(.+?)手中保护(.+)", value)
+            if protect:
+                return (
+                    f"{protect.group(1)}再次逼近，冒险家挡在"
+                    f"{protect.group(2)}身前迎战。"
+                )
+            for verb, replacement in (
+                ("消灭", "冒险家迎战并击溃"),
+                ("击败", "冒险家击败"),
+                ("击退", "冒险家击退"),
+                ("救出", "冒险家救出"),
+                ("营救", "冒险家救下"),
+                ("摧毁", "冒险家摧毁"),
+                ("阻止", "冒险家阻止"),
+                ("赶往", "冒险家赶往"),
+                ("前往", "冒险家前往"),
+                ("进入", "冒险家进入"),
+                ("抵达", "冒险家抵达"),
+                ("离开", "冒险家离开"),
+            ):
+                if value.startswith(verb):
+                    value = replacement + value[len(verb) :]
+                    break
+            if value.startswith("与") and ("交谈" in value or "对话" in value):
+                target = re.split(r"交谈|对话", value[1:], maxsplit=1)[0]
+                value = f"冒险家找到{target}，继续确认事态。"
+            elif not value.startswith(
+                ("冒险家", "众人", "马车", "敌人", "恶魔", "村庄")
+            ):
+                value = f"冒险家{value}"
+        value = re.sub(r"^(?:请|需要|要尽快)", "", value).strip()
+        if value and value[-1] not in "。！？…":
+            value += "。"
+        return value
+
+    def _main_action_block(
+        self,
+        *,
+        quest: dict[str, Any],
+        evidence_ids: list[str],
+        source: dict[str, Any],
+        excluded_evidence_ids: set[str] | None = None,
+        preserve_order: bool = False,
+    ) -> dict[str, Any]:
+        evidence_index = source.get("evidenceIndex") or {}
+        excluded = excluded_evidence_ids or set()
+        action_items = []
+        for evidence_id in evidence_ids:
+            if evidence_id in excluded:
+                continue
+            item = evidence_index.get(evidence_id)
+            if item is None or self._main_is_dialogue(item):
+                continue
+            kind = str(item.get("kind") or "")
+            classification = classify_evidence(item)
+            if kind == "title":
+                continue
+            if (
+                classification.destination == "narrative"
+                or kind in {"stageObjective", "storyNode"}
+            ):
+                action_items.append(item)
+        if preserve_order:
+            ordered = action_items
+        else:
+            summaries = [
+                item for item in action_items if item.get("kind") == "summary"
+            ]
+            objectives = [
+                item
+                for item in action_items
+                if item.get("kind")
+                in {"stageObjective", "storyNode", "result"}
+            ]
+            remainder = [
+                item
+                for item in action_items
+                if item not in summaries and item not in objectives
+            ]
+            ordered = [*summaries, *objectives, *remainder]
+        lines: list[str] = []
+        cited: list[str] = []
+        combined = ""
+        for item in ordered:
+            evidence_id = str(item["evidenceId"])
+            classification = classify_evidence(item)
+            sentence = self._main_action_sentence(
+                classification.retained_text_zh,
+                str(item.get("kind") or ""),
+            )
+            if not sentence:
+                continue
+            if item.get("kind") in {"stageObjective", "storyNode"}:
+                sentence_bigrams = self._main_chinese_bigrams(sentence)
+                combined_bigrams = self._main_chinese_bigrams(combined)
+                overlap = sentence_bigrams & combined_bigrams
+                if (
+                    sentence_bigrams
+                    and len(overlap) >= 3
+                    and len(overlap) / len(sentence_bigrams) >= 0.45
+                ):
+                    cited.append(evidence_id)
+                    continue
+            if sentence not in lines:
+                lines.append(sentence)
+                combined += sentence
+            cited.append(evidence_id)
+        if not lines:
+            title = str(quest.get("title") or "眼前的事件")
+            dialogue_ids = [
+                evidence_id
+                for evidence_id in evidence_ids
+                if evidence_id in evidence_index
+            ]
+            cited = dialogue_ids[:1]
+            lines = [f"围绕“{title}”的谈话在现场继续。"]
+        return {
+            "type": "action",
+            "textZh": "\n".join(lines),
+            "speakerZh": None,
+            "mode": "adapted",
+            "evidenceIds": cited,
+            "adaptation": {
+                "kinds": ["screenplay-action"],
+                "noteZh": "将任务摘要与剧情目标合成为第三人称可拍摄动作。",
+            },
+        }
+
+    def _main_speaker_for_evidence(
+        self,
+        item: dict[str, Any],
+        proposals: list[dict[str, Any]],
+    ) -> str | None:
+        direct_character_id = str(item.get("characterId") or "")
+        direct_character = self.main_character_index.get(direct_character_id)
+        if direct_character:
+            display_name = str(direct_character.get("displayName") or "")
+            if display_name and display_name != "阿曼":
+                return display_name
+        sound = str(item.get("soundEvent") or item.get("sound") or "")
+        for token in re.findall(r"[A-Za-z][A-Za-z0-9]{2,}", sound):
+            character_id = self.main_sound_alias_index.get(
+                self._main_alias_token(token)
+            )
+            character = self.main_character_index.get(character_id or "")
+            if character:
+                display_name = str(character.get("displayName") or "")
+                if display_name and display_name != "阿曼":
+                    return display_name
+        evidence_id = str(item.get("evidenceId") or "")
+        for proposal in proposals:
+            if evidence_id not in proposal.get("evidenceIds", []):
+                continue
+            display_name = str(proposal.get("displayName") or "")
+            if display_name and display_name != "阿曼":
+                return display_name
+        return None
+
+    def _main_dialogue_block(
+        self,
+        *,
+        evidence_id: str,
+        proposals: list[dict[str, Any]],
+        source: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        item = (source.get("evidenceIndex") or {}).get(evidence_id) or {}
+        if not self._main_is_dialogue(item):
+            return None
+        classification = classify_evidence(item)
+        if classification.destination != "narrative":
+            return None
+        text = clean_text(
+            classification.retained_text_zh
+        ).replace("阿曼", "艾伦")
+        if not text:
+            return None
+        source_type = str(item.get("sourceType") or "quest")
+        return {
+            "type": "dialogue",
+            "textZh": text,
+            "speakerZh": self._main_speaker_for_evidence(
+                item,
+                proposals,
+            ),
+            "mode": (
+                "normalized" if source_type == "cutscene" else "verbatim"
+            ),
+            "evidenceIds": [evidence_id],
+        }
+
+    def _main_authored_blocks(
+        self,
+        *,
+        quest: dict[str, Any],
+        evidence_ids: list[str],
+        proposals: list[dict[str, Any]],
+        source: dict[str, Any],
+        excluded_action_evidence_ids: set[str] | None = None,
+        preserve_evidence_order: bool = False,
+        require_action: bool = True,
+    ) -> list[dict[str, Any]]:
+        evidence_index = source.get("evidenceIndex") or {}
+        if preserve_evidence_order:
+            excluded = excluded_action_evidence_ids or set()
+            blocks: list[dict[str, Any]] = []
+            action_evidence: list[str] = []
+
+            def flush_action_evidence() -> None:
+                if not action_evidence:
+                    return
+                blocks.append(
+                    self._main_action_block(
+                        quest=quest,
+                        evidence_ids=list(action_evidence),
+                        source=source,
+                        preserve_order=True,
+                    )
+                )
+                action_evidence.clear()
+
+            for evidence_id in evidence_ids:
+                item = evidence_index.get(evidence_id) or {}
+                if self._main_is_dialogue(item):
+                    flush_action_evidence()
+                    dialogue = self._main_dialogue_block(
+                        evidence_id=evidence_id,
+                        proposals=proposals,
+                        source=source,
+                    )
+                    if dialogue is not None:
+                        blocks.append(dialogue)
+                elif evidence_id not in excluded:
+                    action_evidence.append(evidence_id)
+            flush_action_evidence()
+            if (
+                require_action
+                and not any(block.get("type") == "action" for block in blocks)
+            ):
+                blocks.insert(
+                    0,
+                    self._main_action_block(
+                        quest=quest,
+                        evidence_ids=evidence_ids,
+                        source=source,
+                        excluded_evidence_ids=excluded,
+                        preserve_order=True,
+                    ),
+                )
+            return blocks
+
+        blocks = [
+            self._main_action_block(
+                quest=quest,
+                evidence_ids=evidence_ids,
+                source=source,
+                excluded_evidence_ids=excluded_action_evidence_ids,
+            )
+        ]
+        for evidence_id in evidence_ids:
+            dialogue = self._main_dialogue_block(
+                evidence_id=evidence_id,
+                proposals=proposals,
+                source=source,
+            )
+            if dialogue is not None:
+                blocks.append(dialogue)
+        return blocks
+
+    @staticmethod
+    def _main_chinese_bigrams(text: str) -> set[str]:
+        compact = re.sub(r"[^\u4e00-\u9fff]", "", text)
+        return {
+            compact[index : index + 2]
+            for index in range(max(0, len(compact) - 1))
+            if compact[index : index + 2]
+            not in {"冒险", "险家", "众人", "任务", "剧情"}
+        }
+
+    def _main_repeated_objective_ids(
+        self,
+        quest: dict[str, Any],
+        next_quest: dict[str, Any] | None,
+    ) -> set[str]:
+        if next_quest is None:
+            return set()
+        next_summary = "\n".join(
+            classify_evidence(
+                {
+                    **item,
+                    "sourceType": "quest",
+                    "questId": int(next_quest["questId"]),
+                }
+            ).retained_text_zh
+            for item in next_quest.get("evidence") or []
+            if item.get("kind") == "summary"
+        )
+        next_bigrams = self._main_chinese_bigrams(next_summary)
+        if not next_bigrams:
+            return set()
+        repeated: set[str] = set()
+        for item in quest.get("evidence") or []:
+            if item.get("kind") not in {"stageObjective", "storyNode"}:
+                continue
+            classification = classify_evidence(
+                {
+                    **item,
+                    "sourceType": "quest",
+                    "questId": int(quest["questId"]),
+                }
+            )
+            objective_bigrams = self._main_chinese_bigrams(
+                classification.retained_text_zh
+            )
+            overlap = objective_bigrams & next_bigrams
+            if (
+                objective_bigrams
+                and len(overlap) >= 3
+                and len(overlap) / len(objective_bigrams) >= 0.45
+            ):
+                repeated.add(str(item["evidenceId"]))
+        return repeated
+
+    @staticmethod
+    def _main_normalize_place_candidate(value: str) -> str:
+        candidate = value.strip(" ，。！？、")
+        for separator in (
+            "冒险家在",
+            "众人在",
+            "潜入",
+            "进入",
+            "抵达",
+            "来到",
+            "前往",
+            "赶往",
+            "沿着",
+            "被",
+        ):
+            if separator in candidate:
+                candidate = candidate.rsplit(separator, 1)[-1]
+        if "的" in candidate and len(candidate) > 8:
+            candidate = candidate.rsplit("的", 1)[-1]
+        candidate = candidate.strip(" ，。！？、")
+        if (
+            not candidate
+            or len(candidate) > 12
+            or candidate in {"地方", "场所", "港口", "的人", "的力量"}
+            or candidate.startswith(
+                ("的", "了", "我", "我们", "这些", "众人", "冒险家")
+            )
+            or re.search(
+                r"知道|说道|问道|想到|一道|找来道|应该|记忆|意志|"
+                r"力量|人们|预言者|骑士团长|面前|国度|场所之一",
+                candidate,
+            )
+        ):
+            return ""
+        return candidate
+
+    @staticmethod
+    def _main_scene_heading(
+        quest: dict[str, Any],
+        blocks: list[dict[str, Any]],
+    ) -> str:
+        body = "\n".join(
+            str(block.get("textZh") or "") for block in blocks
+        )
+        action_blocks = [
+            str(block.get("textZh") or "")
+            for block in blocks
+            if block.get("type") == "action"
+        ]
+        primary = action_blocks[0] if action_blocks else (
+            str(blocks[0].get("textZh") or "") if blocks else ""
+        )
+        text = f"{body}\n{quest.get('title') or ''}"
+        explicit_road = re.search(
+            r"沿着([\u4e00-\u9fff·]{2,10}?道)",
+            primary,
+        )
+        if "悬崖" in primary and "马车" in primary:
+            place = "通往莱恩哈特的山路"
+        elif (
+            "马车" in primary
+            and "莱恩哈特" in primary
+            and re.search(r"暗影队|潜伏者|山路|驶向", primary)
+        ):
+            place = "通往莱恩哈特的山路"
+        elif "莱恩哈特" in primary and "大殿堂" in primary:
+            place = "莱恩哈特大殿堂"
+        elif "古老的圣疗殿堂" in primary:
+            place = "古老圣疗殿堂"
+        elif "圣泉" in primary:
+            place = "圣泉"
+        elif explicit_road:
+            place = explicit_road.group(1)
+        elif "莱恩哈特" in primary:
+            place = "莱恩哈特"
+        else:
+            place = ""
+            for pattern in (
+                r"沿着([\u4e00-\u9fff·]{2,10}?道)",
+                r"(?:前往|去|抵达|来到|返回|赶往|进入|驶向|在|潜入)"
+                r"(?:了)?([\u4e00-\u9fff·]{2,12}?)"
+                r"(?=寻找|找|调查|打听|与|后|时|，|。|！|？|\n|$)",
+            ):
+                movement = re.search(pattern, primary)
+                if movement:
+                    candidate = StoryPipeline._main_normalize_place_candidate(
+                        movement.group(1)
+                    )
+                    if not re.search(r"不知|何处|前往的|出发", candidate):
+                        place = candidate
+                        if place:
+                            break
+            if not place:
+                place_match = re.search(
+                    r"([\u4e00-\u9fff·]{2,12}?(?:大殿堂|圣疗殿堂|"
+                    r"要塞|森林|山路|道路|道|悬崖|峡谷|遗迹|神殿|港口|岛|"
+                    r"矿山|平原|荒野|沙漠|沼泽|洞穴|宫殿|王宫|"
+                    r"墓地|圣疗院|修道院|堡垒|码头|海岸|冰室|广场))",
+                    primary,
+                )
+                if place_match:
+                    candidate = re.sub(
+                        r"^(?:我也不知道|这些是|摆放在|位于|古老的|的)",
+                        "",
+                        place_match.group(1),
+                    )
+                    candidate = StoryPipeline._main_normalize_place_candidate(
+                        candidate
+                    )
+                    if not re.search(r"不知|何处|前往的|出发", candidate):
+                        place = candidate
+            if not place:
+                place = "地点未详"
+        interior = any(
+            marker in place
+            for marker in (
+                "殿堂",
+                "神殿",
+                "宫殿",
+                "王宫",
+                "洞穴",
+                "冰室",
+                "圣疗院",
+                "修道院",
+                "墓",
+            )
+        )
+        time = "夜" if re.search(r"夜|黄昏|天黑|晚", text) else "日"
+        return f"{'内景' if interior else '外景'} · {place} · {time}"
+
+    @staticmethod
+    def _main_transition(
+        previous: dict[str, Any],
+        current: dict[str, Any],
+        event_by_quest: dict[int, dict[str, Any]],
+    ) -> dict[str, Any]:
+        previous_quest = previous["quest"]
+        current_quest = current["quest"]
+        previous_events = previous.get("events")
+        current_events = current.get("events")
+        previous_event = (
+            previous_events[-1]
+            if isinstance(previous_events, list)
+            and previous_events
+            and isinstance(previous_events[-1], dict)
+            else previous.get("event")
+            or event_by_quest.get(
+                int(previous_quest["questId"]),
+                {},
+            )
+        )
+        current_event = (
+            current_events[0]
+            if isinstance(current_events, list)
+            and current_events
+            and isinstance(current_events[0], dict)
+            else current.get("event")
+            or event_by_quest.get(
+                int(current_quest["questId"]),
+                {},
+            )
+        )
+        previous_blocks = [
+            block
+            for block in previous.get("blocks") or []
+            if isinstance(block, dict)
+        ]
+        current_blocks = [
+            block
+            for block in current.get("blocks") or []
+            if isinstance(block, dict)
+        ]
+        previous_boundary = previous_blocks[-1] if previous_blocks else {}
+        current_boundary = current_blocks[0] if current_blocks else {}
+        previous_text = str(previous_boundary.get("textZh") or "")
+        current_text = str(current_boundary.get("textZh") or "")
+        previous_is_dialogue = previous_boundary.get("type") == "dialogue"
+        previous_is_gameplay_dialogue = (
+            previous_is_dialogue
+            and (
+                contains_gameplay_instruction(previous_text)
+                or contains_gameplay_instruction(
+                    re.sub(r"[\[\]【】]", "", previous_text)
+                )
+            )
+        )
+        assessment = assess_transition(
+            previous_event,
+            current_event,
+            previous_text=(
+                "" if previous_is_gameplay_dialogue else previous_text
+            ),
+            current_text=current_text,
+            context={
+                "previousDialogueSupported": (
+                    previous_is_dialogue
+                    and not previous_is_gameplay_dialogue
+                ),
+                "currentTitle": str(current_quest.get("title") or ""),
+                "currentEvidenceText": "\n".join(
+                    str(block.get("textZh") or "")
+                    for block in current_blocks
+                ),
+            },
+        )
+        evidence_ids = list(assessment["evidenceIds"])
+        if not evidence_ids:
+            previous_evidence = list(previous.get("evidenceIds") or [])
+            current_evidence = list(current.get("evidenceIds") or [])
+            evidence_ids = [
+                *previous_evidence[-1:],
+                *current_evidence[:1],
+            ]
+        current_title = str(current_quest.get("title") or "下一段事件")
+        if assessment["status"] == "continuous":
+            return {
+                "status": "continuous",
+                "textZh": f"上一场的行动直接延续到“{current_title}”。",
+                "evidenceIds": evidence_ids,
+                "reasons": assessment["reasons"],
+            }
+        if assessment["status"] == "inferred":
+            return {
+                "status": "inferred",
+                "textZh": (
+                    f"任务顺序表明故事随后转入“{current_title}”，"
+                    "但途中经过没有被完整记录。"
+                ),
+                "evidenceIds": evidence_ids,
+                "reasons": assessment["reasons"],
+            }
+        previous_title = str(previous_quest.get("title") or "上一段事件")
+        return {
+            "status": "discontinuous",
+            "textZh": (
+                f"现有来源没有记录从“{previous_title}”到"
+                f"“{current_title}”之间的完整经过。"
+            ),
+            "evidenceIds": evidence_ids,
+            "reasons": assessment["reasons"],
+        }
+
     def _deterministic_main_assembly(
         self,
         storyline: dict[str, Any],
@@ -604,9 +1380,13 @@ class StoryPipeline:
         slug = storyline_id.replace("+", "-")
         cutscenes_by_quest: dict[int, list[dict[str, Any]]] = {}
         narrative_ids = set(source.get("narrativeEvidenceIds") or [])
+        evidence_index = source.get("evidenceIndex") or {}
         quest_order = {
-            quest_id: index
-            for index, quest_id in enumerate(storyline.get("questIds") or [])
+            int(quest["questId"]): index
+            for index, quest in enumerate(quests)
+        }
+        quest_by_id = {
+            int(quest["questId"]): quest for quest in quests
         }
         for cutscene in cutscenes:
             members = [
@@ -618,107 +1398,252 @@ class StoryPipeline:
                 owner = min(members, key=quest_order.__getitem__)
                 cutscenes_by_quest.setdefault(owner, []).append(cutscene)
 
+        visible_groups: list[dict[str, Any]] = []
+        for event in source.get("narrativeEvents") or []:
+            if (
+                str(event.get("chapterId")) != storyline_id
+                or event.get("visibleInScreenplay") is not True
+                or event.get("temporalRole") == "conflicting"
+            ):
+                continue
+            quest_id = int(event["questId"])
+            quest = quest_by_id.get(quest_id)
+            if quest is None:
+                continue
+            event_evidence = [
+                str(evidence_id)
+                for evidence_id in event.get("evidenceIds") or []
+                if str(evidence_id) in narrative_ids
+                and str(evidence_id) in evidence_index
+            ]
+            if not event_evidence:
+                continue
+            group_key = (
+                quest_id,
+                str(event.get("temporalRole") or ""),
+                event.get("zoneId"),
+            )
+            if (
+                visible_groups
+                and visible_groups[-1]["groupKey"] == group_key
+            ):
+                group = visible_groups[-1]
+                group["events"].append(event)
+            else:
+                group = {
+                    "groupKey": group_key,
+                    "questId": quest_id,
+                    "quest": quest,
+                    "events": [event],
+                    "evidenceIds": [],
+                }
+                visible_groups.append(group)
+            for evidence_id in event_evidence:
+                if evidence_id not in group["evidenceIds"]:
+                    group["evidenceIds"].append(evidence_id)
+
         planned_shots: list[dict[str, Any]] = []
-        for shot_index, quest in enumerate(quests, 1):
-            quest_id = int(quest["questId"])
-            quest_evidence = [
-                str(item["evidenceId"])
-                for item in quest.get("evidence") or []
-                if classify_evidence(
-                    {
-                        **item,
-                        "sourceType": "quest",
-                        "questId": quest_id,
-                    }
-                ).destination
-                == "narrative"
-            ]
-            owned_cutscenes = cutscenes_by_quest.get(quest_id, [])
-            cutscene_evidence = [
-                str(entry["evidenceId"])
-                for cutscene in owned_cutscenes
-                for entry in sorted(
-                    cutscene.get("entries") or [],
-                    key=lambda item: int(item.get("sequence") or 0),
-                )
-                if str(entry["evidenceId"]) in narrative_ids
-            ]
-            proposals, character_evidence = self._main_character_proposals(
-                quest,
+        for shot_index, group in enumerate(visible_groups, 1):
+            quest = group["quest"]
+            quest_id = int(group["questId"])
+            evidence_ids = list(group["evidenceIds"])
+            dialogue_only = all(
+                self._main_is_dialogue(evidence_index[evidence_id])
+                for evidence_id in evidence_ids
+            )
+            proposal_evidence_ids = list(evidence_ids)
+            if (
+                dialogue_only
+                and planned_shots
+                and int(planned_shots[-1]["quest"]["questId"]) == quest_id
+            ):
+                proposal_evidence_ids = [
+                    *planned_shots[-1]["evidenceIds"],
+                    *proposal_evidence_ids,
+                ]
+            visible_evidence = set(proposal_evidence_ids)
+            visible_quest = {
+                **quest,
+                "evidence": [
+                    item
+                    for item in quest.get("evidence") or []
+                    if str(item.get("evidenceId")) in visible_evidence
+                ],
+            }
+            owned_cutscenes = []
+            for cutscene in cutscenes_by_quest.get(quest_id, []):
+                visible_entries = [
+                    entry
+                    for entry in sorted(
+                        cutscene.get("entries") or [],
+                        key=lambda item: int(item.get("sequence") or 0),
+                    )
+                    if str(entry.get("evidenceId")) in visible_evidence
+                ]
+                if visible_entries:
+                    owned_cutscenes.append(
+                        {
+                            **cutscene,
+                            "entries": visible_entries,
+                        }
+                    )
+            proposals, _ = self._main_character_proposals(
+                visible_quest,
                 owned_cutscenes,
                 source,
             )
-            evidence_ids = []
-            for evidence_id in [
-                *quest_evidence,
-                *cutscene_evidence,
-                *character_evidence,
-            ]:
-                if evidence_id not in evidence_ids:
-                    evidence_ids.append(evidence_id)
-            if not evidence_ids:
-                continue
+            next_quest = next(
+                (
+                    candidate["quest"]
+                    for candidate in visible_groups[shot_index:]
+                    if int(candidate["questId"]) != quest_id
+                ),
+                None,
+            )
+            blocks = self._main_authored_blocks(
+                quest=quest,
+                evidence_ids=evidence_ids,
+                proposals=proposals,
+                source=source,
+                excluded_action_evidence_ids=(
+                    self._main_repeated_objective_ids(
+                        quest,
+                        next_quest,
+                    )
+                ),
+                preserve_evidence_order=True,
+                require_action=False,
+            )
             planned_shots.append(
                 {
                     "quest": quest,
+                    "event": group["events"][0],
+                    "events": list(group["events"]),
                     "shotId": f"shot-{slug}-{shot_index:03d}",
                     "evidenceIds": evidence_ids,
                     "characterProposals": proposals,
+                    "blocks": blocks,
+                    "dialogueOnly": dialogue_only,
                 }
             )
 
+        event_by_quest = {
+            int(event["questId"]): event
+            for event in source.get("narrativeEvents") or []
+        }
         scenes = []
-        for scene_index, offset in enumerate(
-            range(0, len(planned_shots), 3),
-            1,
-        ):
-            chunk = planned_shots[offset : offset + 3]
-            first_title = str(chunk[0]["quest"].get("title") or "剧情段落")
-            last_title = str(chunk[-1]["quest"].get("title") or first_title)
-            heading = (
-                f"场景 · {first_title}"
-                if first_title == last_title
-                else f"场景 · {first_title} 至 {last_title}"
+        previous_scene_tail: dict[str, Any] | None = None
+        for item in planned_shots:
+            shot = {
+                "shotId": item["shotId"],
+                "evidenceIds": item["evidenceIds"],
+                "characterProposals": item["characterProposals"],
+                "blocks": item["blocks"],
+            }
+            has_action = any(
+                block.get("type") == "action"
+                for block in item["blocks"]
             )
-            scene_evidence = [chunk[0]["evidenceIds"][0]]
-            scenes.append(
-                {
-                    "sceneId": f"scene-{slug}-{scene_index:03d}",
-                    "headingZh": heading,
-                    "evidenceIds": scene_evidence,
-                    "shots": [
+            if not has_action and scenes:
+                scene = scenes[-1]
+                for evidence_id in item["evidenceIds"]:
+                    if evidence_id not in scene["evidenceIds"]:
+                        scene["evidenceIds"].append(evidence_id)
+                if (
+                    previous_scene_tail is not None
+                    and int(
+                        previous_scene_tail["quest"]["questId"]
+                    )
+                    == int(item["quest"]["questId"])
+                ):
+                    previous_shot = scene["shots"][-1]
+                    for evidence_id in item["evidenceIds"]:
+                        if evidence_id not in previous_shot["evidenceIds"]:
+                            previous_shot["evidenceIds"].append(evidence_id)
+                    previous_shot["blocks"].extend(item["blocks"])
+                    previous_shot["characterProposals"] = item[
+                        "characterProposals"
+                    ]
+                else:
+                    scene["shots"].append(shot)
+                previous_scene_tail = item
+                continue
+            if not has_action:
+                item["blocks"].insert(
+                    0,
+                    self._main_action_block(
+                        quest=item["quest"],
+                        evidence_ids=item["evidenceIds"],
+                        source=source,
+                        preserve_order=True,
+                    ),
+                )
+
+            scene_index = len(scenes) + 1
+            scene: dict[str, Any] = {
+                "sceneId": f"scene-{slug}-{scene_index:03d}",
+                "headingZh": self._main_scene_heading(
+                    item["quest"],
+                    item["blocks"],
+                ),
+                "evidenceIds": list(item["evidenceIds"]),
+                "shots": [shot],
+            }
+            if scenes:
+                transition = self._main_transition(
+                    previous_scene_tail or planned_shots[scene_index - 2],
+                    item,
+                    event_by_quest,
+                )
+                scene["transition"] = transition
+                if transition["status"] == "discontinuous":
+                    item["blocks"].insert(
+                        0,
                         {
-                            "shotId": item["shotId"],
-                            "evidenceIds": item["evidenceIds"],
-                            "characterProposals": item[
-                                "characterProposals"
-                            ],
-                        }
-                        for item in chunk
-                    ],
-                }
-            )
+                            "type": "discontinuity",
+                            "textZh": (
+                                "【剧情断点："
+                                + transition["textZh"]
+                                + "】"
+                            ),
+                            "speakerZh": None,
+                            "mode": "adapted",
+                            "evidenceIds": transition["evidenceIds"],
+                            "adaptation": {
+                                "kinds": ["discontinuity-marker"],
+                                "noteZh": "明确显示来源未覆盖的剧情连接。",
+                            },
+                        },
+                    )
+            scenes.append(scene)
+            previous_scene_tail = item
 
         synopsis_facts = []
-        for quest in (quests[:1] + quests[-1:]):
-            narrative = [
-                item
-                for item in quest.get("evidence") or []
-                if classify_evidence(
-                    {
-                        **item,
-                        "sourceType": "quest",
-                        "questId": quest["questId"],
-                    }
-                ).destination
-                == "narrative"
-            ]
-            if narrative:
-                item = narrative[0]
+        synopsis_candidates = [
+            item
+            for item in planned_shots
+            if any(
+                block.get("type") == "action"
+                for block in item.get("blocks") or []
+            )
+        ]
+        synopsis_items = synopsis_candidates[:1]
+        if len(synopsis_candidates) > 1:
+            synopsis_items.append(synopsis_candidates[-1])
+        for item in synopsis_items:
+            action = next(
+                (
+                    block
+                    for block in item.get("blocks") or []
+                    if block.get("type") == "action"
+                ),
+                None,
+            )
+            if action:
                 synopsis_facts.append(
                     {
-                        "textZh": classify_evidence(item).retained_text_zh,
-                        "evidenceIds": [str(item["evidenceId"])],
+                        "textZh": str(action["textZh"]),
+                        "evidenceIds": list(action["evidenceIds"]),
                     }
                 )
         return {
@@ -780,10 +1705,30 @@ class StoryPipeline:
         no_cache: bool = False,
         storyline_id: str | None = None,
     ) -> dict[str, Any]:
-        definitions = sorted(
+        raw_prologue_value = self.corpus.get("prologues")
+        prologue_issues = validate_main_chapter_declaration(
+            definitions=raw_prologue_value,
+            require_prologue=True,
+        )
+        if prologue_issues:
+            raise RuntimeError(
+                "invalid prologue declaration: "
+                + ", ".join(issue["code"] for issue in prologue_issues)
+            )
+        prologue_definitions = sorted(
+            list(raw_prologue_value),
+            key=lambda item: storyline_sort_key(
+                str(item.get("storylineId") or "")
+            ),
+        )
+        canonical_definitions = sorted(
             self.corpus.get("storylines") or [],
             key=lambda item: storyline_sort_key(str(item["storylineId"])),
         )
+        definitions = [
+            *prologue_definitions,
+            *canonical_definitions,
+        ]
         if storyline_id is not None:
             definitions = [
                 item
@@ -796,10 +1741,11 @@ class StoryPipeline:
                 )
         documents: dict[str, dict[str, Any]] = {}
         source_indexes: dict[str, dict[str, dict[str, Any]]] = {}
+        event_ledgers: dict[str, dict[str, Any]] = {}
         story_reports = []
         for storyline in definitions:
             current_id = str(storyline["storylineId"])
-            _, quests, cutscenes = self._main_story_parts(current_id)
+            _, quests, cutscenes = self._main_chapter_parts(current_id)
             source = self._main_source(storyline, quests, cutscenes)
             assembly = self._main_assembly(
                 storyline,
@@ -810,6 +1756,7 @@ class StoryPipeline:
             )
             enriched_storyline = {
                 **storyline,
+                "chapterType": storyline.get("chapterType") or "main",
                 "displayTitle": MAIN_STORYLINE_TITLES.get(
                     current_id,
                     storyline.get("displayTitle"),
@@ -820,6 +1767,9 @@ class StoryPipeline:
                 quests=quests,
                 cutscenes=cutscenes,
                 assembly=assembly,
+                chronology_dispositions=source[
+                    "chronologyDispositionMap"
+                ],
             )
             report = validate_main_story(
                 document,
@@ -839,6 +1789,12 @@ class StoryPipeline:
                 )
             documents[current_id] = document
             source_indexes[current_id] = source["evidenceIndex"]
+            event_ledgers[current_id] = {
+                "events": list(source["narrativeEvents"]),
+                "dispositions": dict(
+                    source["chronologyDispositionMap"]
+                ),
+            }
             story_reports.append(report)
 
         audit_corpus = {
@@ -852,15 +1808,40 @@ class StoryPipeline:
             )
         else:
             quest_total = len(self.corpus.get("quests") or [])
-            covered_quests = len(next(iter(documents.values()))["questIds"])
+            targeted_document = next(iter(documents.values()))
+            is_prologue = (
+                (targeted_document.get("storyline") or {}).get(
+                    "chapterType"
+                )
+                == "prologue"
+            )
+            covered_quests = (
+                0
+                if is_prologue
+                else len(targeted_document["questIds"])
+            )
+            coverage = {
+                "mainQuests": f"{covered_quests} / {quest_total}",
+                "mainStorylines": (
+                    f"{0 if is_prologue else len(documents)} / "
+                    f"{len(self.corpus.get('storylines') or [])}"
+                ),
+            }
+            if is_prologue:
+                coverage.update(
+                    {
+                        "prologueChapters": (
+                            f"{len(documents)} / "
+                            f"{len(self.corpus.get('prologues') or [])}"
+                        ),
+                        "prologueQuests": (
+                            f"{len(targeted_document.get('questIds') or [])} / "
+                            f"{len(targeted_document.get('questIds') or [])}"
+                        ),
+                    }
+                )
             audit = {
-                "coverage": {
-                    "mainQuests": f"{covered_quests} / {quest_total}",
-                    "mainStorylines": (
-                        f"{len(documents)} / "
-                        f"{len(self.corpus.get('storylines') or [])}"
-                    ),
-                },
+                "coverage": coverage,
                 "issues": [
                     issue
                     for report in story_reports
@@ -872,15 +1853,22 @@ class StoryPipeline:
                     for report in story_reports
                 ),
             }
+        chronology_report = audit_chronology(
+            documents,
+            event_ledgers,
+        )
         export_main_candidate(
             self.public_root,
             self.corpus,
             documents,
             audit,
+            chronology_audit=chronology_report,
         )
         return {
+            "corpus": self.corpus,
             "documents": documents,
             "audit": audit,
+            "chronologyAudit": chronology_report,
             "outputPath": str(self.public_root),
         }
 
@@ -891,7 +1879,33 @@ class StoryPipeline:
     ) -> dict[str, Any]:
         manifest_path = self.public_root / "main" / "manifest.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        entries = manifest.get("storylines") or []
+        all_entries = list(manifest.get("storylines") or [])
+        corpus_prologue_value = self.corpus.get("prologues")
+        corpus_declares_prologue = "prologues" in self.corpus
+        manifest_declares_prologue = (
+            (manifest.get("totals") or {}).get("prologueChapters")
+            is not None
+            or any(
+                str(entry.get("storylineId") or "") == "0"
+                or entry.get("chapterType") == "prologue"
+                for entry in all_entries
+            )
+        )
+        prologue_declared = (
+            corpus_declares_prologue or manifest_declares_prologue
+        )
+        corpus_declaration_issues = validate_main_chapter_declaration(
+            definitions=corpus_prologue_value,
+            require_prologue=corpus_declares_prologue,
+        )
+        global_declaration_issues = [
+            *corpus_declaration_issues,
+            *validate_main_manifest_declaration(
+                entries=all_entries,
+                prologue_declared=prologue_declared,
+            ),
+        ]
+        entries = all_entries
         if storyline_id is not None:
             entries = [
                 item
@@ -902,6 +1916,19 @@ class StoryPipeline:
                 raise RuntimeError(
                     f"generated storyline does not exist: {storyline_id}"
                 )
+        if storyline_id == "0" and corpus_declaration_issues:
+            issues = []
+            for issue in global_declaration_issues:
+                if issue not in issues:
+                    issues.append(issue)
+            return {
+                "storylineId": "0",
+                "coverage": {
+                    "prologueChapters": "0 / 0",
+                },
+                "issues": issues,
+                "candidateContentPassed": False,
+            }
         documents = []
         source_indexes = {}
         for entry in entries:
@@ -912,18 +1939,54 @@ class StoryPipeline:
             source = self._main_source(storyline, quests, cutscenes)
             documents.append(document)
             source_indexes[current_id] = source["evidenceIndex"]
+        consistency_issues = validate_main_manifest_documents(
+            entries=entries,
+            documents=documents,
+            prologue_declared=prologue_declared,
+            require_complete_prologue=(
+                storyline_id is None or storyline_id == "0"
+            ),
+        )
         if storyline_id is None:
-            return validate_all_main(
+            report = validate_all_main(
                 documents=documents,
                 corpus={
                     **self.corpus,
                     "sourceIndexes": source_indexes,
                 },
             )
-        return validate_main_story(
+            report["issues"].extend(consistency_issues)
+            report["errorCounts"] = {
+                code: sum(
+                    issue["code"] == code
+                    for issue in report["issues"]
+                )
+                for code in sorted(
+                    {issue["code"] for issue in report["issues"]}
+                )
+            }
+            report["candidateContentPassed"] = not report["issues"]
+            return report
+        report = validate_main_story(
             documents[0],
             source_indexes[storyline_id],
         )
+        for issue in [
+            *global_declaration_issues,
+            *consistency_issues,
+        ]:
+            if issue not in report["issues"]:
+                report["issues"].append(issue)
+        report["candidateContentPassed"] = not report["issues"]
+        if (
+            (documents[0].get("storyline") or {}).get("chapterType")
+            == "prologue"
+        ):
+            report["coverage"]["prologueChapters"] = (
+                f"{1 if report['candidateContentPassed'] else 0} / "
+                f"{len(self.corpus.get('prologues') or [])}"
+            )
+        return report
 
     def _side_quests(self) -> list[dict[str, Any]]:
         return sorted(
@@ -1210,6 +2273,11 @@ class StoryPipeline:
         digests = {}
         for entry in manifest.get("storylines") or []:
             storyline_id = str(entry["storylineId"])
+            if (
+                storyline_id == "0"
+                or entry.get("chapterType") == "prologue"
+            ):
+                continue
             path = root / str(entry["storyPath"])
             documents.append(
                 json.loads(path.read_text(encoding="utf-8"))
@@ -1230,6 +2298,12 @@ class StoryPipeline:
             storyline_id = str(
                 document["storyline"]["storylineId"]
             )
+            if (
+                storyline_id == "0"
+                or document["storyline"].get("chapterType")
+                == "prologue"
+            ):
+                continue
             for scene in document.get("scenes") or []:
                 for shot in scene.get("shots") or []:
                     evidence_ids = (
@@ -2966,6 +4040,157 @@ class FullStoryPipeline:
         }
         return side_audit, cutscene_audit, frontend_contract
 
+    @staticmethod
+    def _is_link_reparse_or_unsupported(metadata: os.stat_result) -> bool:
+        file_attributes = getattr(metadata, "st_file_attributes", 0)
+        reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+        return (
+            stat.S_ISLNK(metadata.st_mode)
+            or bool(file_attributes & reparse_flag)
+            or not (
+                stat.S_ISDIR(metadata.st_mode)
+                or stat.S_ISREG(metadata.st_mode)
+            )
+        )
+
+    @classmethod
+    def _video_tree_is_copy_safe(cls, root: Path) -> bool:
+        try:
+            metadata = root.lstat()
+            if (
+                cls._is_link_reparse_or_unsupported(metadata)
+                or not stat.S_ISDIR(metadata.st_mode)
+            ):
+                return False
+            with os.scandir(root) as entries:
+                children = list(entries)
+        except OSError:
+            return False
+        for entry in children:
+            try:
+                metadata = entry.stat(follow_symlinks=False)
+            except OSError:
+                return False
+            if cls._is_link_reparse_or_unsupported(metadata):
+                return False
+            if stat.S_ISDIR(metadata.st_mode) and not cls._video_tree_is_copy_safe(
+                Path(entry.path)
+            ):
+                return False
+        return True
+
+    @classmethod
+    def _copy_video_tree_without_links(
+        cls,
+        source: Path,
+        destination: Path,
+    ) -> None:
+        metadata = source.lstat()
+        if (
+            cls._is_link_reparse_or_unsupported(metadata)
+            or not stat.S_ISDIR(metadata.st_mode)
+        ):
+            raise OSError("video source contains an unsafe directory")
+        destination.mkdir(parents=True)
+        with os.scandir(source) as entries:
+            children = list(entries)
+        for entry in children:
+            metadata = entry.stat(follow_symlinks=False)
+            if cls._is_link_reparse_or_unsupported(metadata):
+                raise OSError("video source contains an unsafe entry")
+            source_path = Path(entry.path)
+            destination_path = destination / entry.name
+            if stat.S_ISDIR(metadata.st_mode):
+                cls._copy_video_tree_without_links(
+                    source_path,
+                    destination_path,
+                )
+            else:
+                shutil.copy2(
+                    source_path,
+                    destination_path,
+                    follow_symlinks=False,
+                )
+
+    def _preserve_existing_video_dataset(self, staging: Path) -> bool:
+        source = self.public_root / "video"
+        story_snapshot_digest = (
+            _video_manifest_story_snapshot_digest(self.public_root)
+        )
+        if (
+            story_snapshot_digest is None
+            or not self._video_tree_is_copy_safe(source)
+            or not _video_dataset_is_available(self.public_root)
+        ):
+            return False
+        destination = staging / "video"
+        try:
+            self._copy_video_tree_without_links(source, destination)
+        except (OSError, shutil.Error):
+            if destination.exists():
+                shutil.rmtree(destination)
+            return False
+        if (
+            not self._video_tree_is_copy_safe(destination)
+        ):
+            shutil.rmtree(destination)
+            return False
+        return True
+
+    @staticmethod
+    def _video_snapshot_is_compatible(root: Path) -> bool:
+        video_root = root / "video"
+        manifest_path = root / "manifest.json"
+        if not video_root.exists():
+            try:
+                manifest = json.loads(
+                    manifest_path.read_text(encoding="utf-8")
+                )
+            except (OSError, UnicodeError, ValueError):
+                return False
+            return (
+                isinstance(manifest, dict)
+                and "video" not in manifest
+            )
+        try:
+            manifest = json.loads(
+                manifest_path.read_text(encoding="utf-8")
+            )
+        except (OSError, UnicodeError, ValueError):
+            return False
+        if not isinstance(manifest, dict):
+            return False
+        story_snapshot_digest = (
+            _video_manifest_story_snapshot_digest(root)
+        )
+        if story_snapshot_digest is None:
+            return False
+        if manifest.get("video") != {
+            "manifestPath": "video/manifest.json",
+            "available": True,
+            "storySnapshotDigest": story_snapshot_digest,
+        }:
+            return False
+        return (
+            _story_snapshot_digest(root) == story_snapshot_digest
+            and _video_dataset_is_available(
+                root,
+                expected_story_snapshot_digest=story_snapshot_digest,
+            )
+        )
+
+    @classmethod
+    def _require_video_snapshot_compatible(
+        cls,
+        root: Path,
+        *,
+        stage: str,
+    ) -> None:
+        if not cls._video_snapshot_is_compatible(root):
+            raise RuntimeError(
+                f"{stage} video snapshot is incompatible"
+            )
+
     def _stage_export(self, context: dict[str, Any]) -> dict[str, Any]:
         side = context["side-screenplays"]
         side_audit, cutscene_audit, frontend_contract = (
@@ -3003,6 +4228,12 @@ class FullStoryPipeline:
                 for quest in self.source.get("quests") or []
             ],
         }
+        main_corpus = context["main"].get("corpus") or {}
+        if "prologues" in main_corpus:
+            source_for_export["prologues"] = list(
+                main_corpus.get("prologues") or []
+            )
+        video_preserved = self._preserve_existing_video_dataset(staging)
         manifest = export_full_candidate(
             staging,
             source=source_for_export,
@@ -3012,7 +4243,16 @@ class FullStoryPipeline:
             cutscenes=self.source.get("cutscenes") or [],
             matches=side["matches"],
             audit=audit,
+            chronology_audit=context["main"]["chronologyAudit"],
         )
+        if video_preserved and not self._video_snapshot_is_compatible(
+            staging
+        ):
+            shutil.rmtree(staging / "video")
+            manifest.pop("video", None)
+            (staging / "manifest.json").write_bytes(
+                canonical_json_bytes(manifest)
+            )
         return {
             "audit": audit,
             "manifest": manifest,
@@ -3141,8 +4381,20 @@ class FullStoryPipeline:
         context: dict[str, Any],
     ) -> dict[str, Any]:
         staging = Path(context["export"]["stagingPath"])
+        self._require_video_snapshot_compatible(
+            staging,
+            stage="staged",
+        )
         if context["mode"] != "auto-full":
-            atomic_promote(staging, self.public_root)
+            atomic_promote_many(
+                ((staging, self.public_root),),
+                validate=lambda: (
+                    self._require_video_snapshot_compatible(
+                        self.public_root,
+                        stage="promoted",
+                    )
+                ),
+            )
             return {
                 "outputPath": str(self.public_root),
                 "promoted": True,
@@ -3183,6 +4435,14 @@ class FullStoryPipeline:
         manifest_bytes = canonical_json_bytes(manifest)
         (release_candidate / "manifest.json").write_bytes(manifest_bytes)
         (release_dist_story / "manifest.json").write_bytes(manifest_bytes)
+        self._require_video_snapshot_compatible(
+            release_candidate,
+            stage="release candidate",
+        )
+        self._require_video_snapshot_compatible(
+            release_dist_story,
+            stage="release production",
+        )
 
         attestation = {
             "schemaVersion": 2,
@@ -3237,23 +4497,34 @@ class FullStoryPipeline:
             [release_candidate, release_dist],
             registered_values=self.secret_values,
         )
-        lock_path = publication_release_lock_path(
-            self.public_root,
-            self.dist_root,
+        atomic_promote_many(
+            (
+                (release_candidate, self.public_root),
+                (release_dist, self.dist_root),
+            ),
+            validate=lambda: (
+                self._require_video_snapshot_compatible(
+                    self.public_root,
+                    stage="promoted candidate",
+                ),
+                self._require_video_snapshot_compatible(
+                    self.dist_root / "story-data",
+                    stage="promoted production",
+                ),
+            ),
         )
-        with repository_release_lock(lock_path):
-            atomic_promote_many(
-                (
-                    (release_candidate, self.public_root),
-                    (release_dist, self.dist_root),
-                )
-            )
         return {
             "outputPath": str(self.public_root),
             "promoted": True,
             "attestation": attestation,
             "candidateContentPassed": True,
         }
+
+    def _release_lock_path(self) -> Path:
+        return publication_release_lock_path(
+            self.public_root,
+            self.dist_root,
+        )
 
     def validate_full(self) -> dict[str, Any]:
         manifest_path = self.public_root / "manifest.json"
@@ -3281,6 +4552,169 @@ class FullStoryPipeline:
         expected = self.source.get("counts") or {}
         if counts.get("quests") != expected.get("quests"):
             issues.append("quest count mismatch")
+        main_metadata = manifest.get("main") or {}
+        main_manifest_path = self.public_root / str(
+            main_metadata.get("manifestPath") or "main/manifest.json"
+        )
+        main_manifest = (
+            json.loads(main_manifest_path.read_text(encoding="utf-8"))
+            if main_manifest_path.is_file()
+            else {}
+        )
+        main_entries = main_manifest.get("storylines") or []
+        audit_coverage = audit.get("coverage") or {}
+        source_declares_prologue = "prologues" in self.source
+        source_prologue_value = self.source.get("prologues")
+        source_prologue_issues = validate_main_chapter_declaration(
+            definitions=source_prologue_value,
+            require_prologue=source_declares_prologue,
+        )
+        if source_prologue_issues:
+            issues.append("source prologue declaration is invalid")
+        root_declares_prologue = any(
+            value is not None
+            for value in (
+                counts.get("prologueChapters"),
+                counts.get("mainChapters"),
+                main_metadata.get("prologueCount"),
+                main_metadata.get("chapterCount"),
+            )
+        )
+        main_declares_prologue = (
+            (main_manifest.get("totals") or {}).get(
+                "prologueChapters"
+            )
+            is not None
+            or any(
+                entry.get("chapterType") == "prologue"
+                or str(entry.get("storylineId") or "") == "0"
+                for entry in main_entries
+                if isinstance(entry, dict)
+            )
+        )
+        audit_declares_prologue = (
+            audit_coverage.get("prologueChapters") is not None
+        )
+        declaration_flags = (
+            root_declares_prologue,
+            main_declares_prologue,
+            audit_declares_prologue,
+        )
+        if source_declares_prologue and not all(declaration_flags):
+            issues.append(
+                "prologue metadata declarations are inconsistent"
+            )
+        if any(declaration_flags) and not all(declaration_flags):
+            message = "prologue metadata declarations are inconsistent"
+            if message not in issues:
+                issues.append(message)
+        if any(declaration_flags):
+            expected_values = (
+                (counts.get("prologueChapters"), 1),
+                (counts.get("mainChapters"), 23),
+                (counts.get("mainStorylines"), 22),
+                (main_metadata.get("prologueCount"), 1),
+                (main_metadata.get("chapterCount"), 23),
+                (main_metadata.get("storylineCount"), 22),
+                (
+                    (main_manifest.get("totals") or {}).get(
+                        "prologueChapters"
+                    ),
+                    "1 / 1",
+                ),
+                (
+                    (main_manifest.get("totals") or {}).get(
+                        "mainStorylines"
+                    ),
+                    "22 / 22",
+                ),
+                (
+                    (main_manifest.get("totals") or {}).get(
+                        "mainQuests"
+                    ),
+                    "631 / 631",
+                ),
+                (
+                    audit_coverage.get("prologueChapters"),
+                    "1 / 1",
+                ),
+                (
+                    audit_coverage.get("mainStorylines"),
+                    "22 / 22",
+                ),
+                (
+                    audit_coverage.get("mainQuests"),
+                    "631 / 631",
+                ),
+            )
+            if any(actual != wanted for actual, wanted in expected_values):
+                issues.append("prologue/main chapter metadata mismatch")
+            first_entry = (
+                main_entries[0]
+                if len(main_entries) > 0
+                and isinstance(main_entries[0], dict)
+                else {}
+            )
+            second_entry = (
+                main_entries[1]
+                if len(main_entries) > 1
+                and isinstance(main_entries[1], dict)
+                else {}
+            )
+            if (
+                len(main_entries) != 23
+                or str(first_entry.get("storylineId") or "") != "0"
+                or str(second_entry.get("storylineId") or "") != "1"
+                or sum(
+                    entry.get("chapterType") == "prologue"
+                    for entry in main_entries
+                    if isinstance(entry, dict)
+                )
+                != 1
+                or sum(
+                    entry.get("chapterType") == "main"
+                    for entry in main_entries
+                    if isinstance(entry, dict)
+                )
+                != 22
+            ):
+                issues.append("main chapter declaration mismatch")
+        for entry in main_entries:
+            if not isinstance(entry, dict):
+                issues.append("invalid main manifest entry")
+                continue
+            entry_id = str(entry.get("storylineId") or "")
+            if any(declaration_flags):
+                expected_chapter_type = (
+                    "prologue" if entry_id == "0" else "main"
+                )
+                if entry.get("chapterType") != expected_chapter_type:
+                    issues.append(
+                        f"main chapter type mismatch: {entry_id}"
+                    )
+            for path_key in ("storyPath", "jsonPath"):
+                relative_path = str(entry.get(path_key) or "")
+                document_path = self.public_root / relative_path
+                if not relative_path or not document_path.is_file():
+                    continue
+                document = json.loads(
+                    document_path.read_text(encoding="utf-8")
+                )
+                storyline = document.get("storyline") or {}
+                if (
+                    str(storyline.get("storylineId") or "") != entry_id
+                    or (
+                        any(declaration_flags)
+                        and storyline.get("chapterType")
+                        != entry.get("chapterType")
+                    )
+                ):
+                    message = (
+                        "main manifest/document identity mismatch: "
+                        f"{entry_id}"
+                    )
+                    if message not in issues:
+                        issues.append(message)
         for relative in (
             "main/manifest.json",
             "side/manifest.json",
@@ -3304,31 +4738,36 @@ class FullStoryPipeline:
         }
 
     def run(self, mode: str) -> dict[str, Any]:
-        if mode == "validate-full":
-            return self.validate_full()
-        if mode not in {"generate-full", "auto-full"}:
+        if mode not in {
+            "generate-full",
+            "validate-full",
+            "auto-full",
+        }:
             raise ValueError(
                 "mode must be generate-full, validate-full, or auto-full"
             )
-        context: dict[str, Any] = {
-            "mode": mode,
-            "source": self.source,
-        }
-        for stage in self.STAGES:
-            self.progress(stage)
-            handler = self.stage_handlers.get(stage)
-            if handler is None:
-                handler = getattr(
-                    self,
-                    f"_stage_{stage.replace('-', '_')}",
-                )
-            result = handler(context)
-            context[stage] = result
-            self._mark_stage(stage, result)
-        return {
-            "audit": context["candidate-audit"],
-            "manifest": context["export"]["manifest"],
-            "outputPath": context["promotion"]["outputPath"],
-            "promoted": context["promotion"]["promoted"],
-            "stages": list(self.STAGES),
-        }
+        with repository_release_lock(self._release_lock_path()):
+            if mode == "validate-full":
+                return self.validate_full()
+            context: dict[str, Any] = {
+                "mode": mode,
+                "source": self.source,
+            }
+            for stage in self.STAGES:
+                self.progress(stage)
+                handler = self.stage_handlers.get(stage)
+                if handler is None:
+                    handler = getattr(
+                        self,
+                        f"_stage_{stage.replace('-', '_')}",
+                    )
+                result = handler(context)
+                context[stage] = result
+                self._mark_stage(stage, result)
+            return {
+                "audit": context["candidate-audit"],
+                "manifest": context["export"]["manifest"],
+                "outputPath": context["promotion"]["outputPath"],
+                "promoted": context["promotion"]["promoted"],
+                "stages": list(self.STAGES),
+            }

@@ -1,10 +1,17 @@
-import { render, screen, within } from "@testing-library/react";
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
 import { ScreenplayView } from "../components/ScreenplayView";
 import { StoryNavigation } from "../components/StoryNavigation";
 import { installFixtureFetch } from "../test-data/fixtureFetch";
+import { installCinematicFixtureFetch } from "../test-data/fixtureFetch";
 import type {
   MainManifest,
   SideManifest,
@@ -17,6 +24,7 @@ function cinematicDocument(): MainStoryDocument {
     schemaVersion: 2,
     storyline: {
       storylineId: "1",
+      chapterType: "main",
       groupIds: [1],
       slug: "1",
       displayTitle: "钥之石板与边境灾祸",
@@ -110,6 +118,110 @@ describe("storyline navigation and screenplay rendering", () => {
     expect(window.location.hash).toBe("#/story/10");
   });
 
+  it("clears the previous screenplay while a new cinematic route is loading", async () => {
+    vi.restoreAllMocks();
+    window.location.hash = "#/main/1";
+    const fetchSpy = installCinematicFixtureFetch();
+    const fixtureImplementation = fetchSpy.getMockImplementation();
+    expect(fixtureImplementation).toBeDefined();
+    let releaseRoute: (() => void) | undefined;
+    const routeGate = new Promise<void>((resolve) => {
+      releaseRoute = resolve;
+    });
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (
+        String(input).includes(
+          "story-data/main/storylines/2.json",
+        )
+      ) {
+        await routeGate;
+      }
+      return fixtureImplementation!(input, init);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "钥之石板与边境灾祸",
+      }),
+    ).toBeVisible();
+    const chapterTwo = screen
+      .getAllByTestId("main-storyline-link")
+      .find((link) => link.querySelector("strong")?.textContent === "2");
+    expect(chapterTwo).toBeDefined();
+    await user.click(chapterTwo!);
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole("heading", {
+          level: 1,
+          name: "钥之石板与边境灾祸",
+        }),
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByRole("status", { name: "正在读取电影剧本…" }),
+    ).toBeVisible();
+    expect(
+      screen.queryByRole("button", { name: "查看本镜头参考" }),
+    ).not.toBeInTheDocument();
+
+    releaseRoute?.();
+    expect(
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "故事线 2",
+      }),
+    ).toBeVisible();
+  });
+
+  it("shows a route load error without leaving the previous screenplay interactive", async () => {
+    vi.restoreAllMocks();
+    window.location.hash = "#/main/1";
+    const fetchSpy = installCinematicFixtureFetch();
+    const fixtureImplementation = fetchSpy.getMockImplementation();
+    expect(fixtureImplementation).toBeDefined();
+    fetchSpy.mockImplementation(async (input, init) => {
+      if (
+        String(input).includes(
+          "story-data/main/storylines/2.json",
+        )
+      ) {
+        return new Response("Temporary failure", { status: 503 });
+      }
+      return fixtureImplementation!(input, init);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", {
+        level: 1,
+        name: "钥之石板与边境灾祸",
+      }),
+    ).toBeVisible();
+    const chapterTwo = screen
+      .getAllByTestId("main-storyline-link")
+      .find((link) => link.querySelector("strong")?.textContent === "2");
+    expect(chapterTwo).toBeDefined();
+    await user.click(chapterTwo!);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "无法读取静态剧情资料：main/storylines/2.json",
+    );
+    expect(
+      screen.queryByRole("heading", {
+        level: 1,
+        name: "钥之石板与边境灾祸",
+      }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "查看本镜头参考" }),
+    ).not.toBeInTheDocument();
+  });
+
   it("renders schema-v2 scenes, shots, and inferred character analysis", () => {
     render(
       <ScreenplayView
@@ -193,12 +305,14 @@ describe("storyline navigation and screenplay rendering", () => {
       schemaVersion: 2,
       sourceDigest: "sha256:fixture",
       totals: {
+        prologueChapters: "0 / 0",
         mainQuests: "3 / 3",
         mainStorylines: "3 / 3",
       },
       artifacts: {},
       storylines: ["10", "1", "2"].map((storylineId) => ({
         storylineId,
+        chapterType: "main",
         groupIds: [Number(storylineId)],
         slug: storylineId,
         displayTitle: `故事线 ${storylineId}`,
@@ -292,6 +406,162 @@ describe("storyline navigation and screenplay rendering", () => {
     expect(screen.getByLabelText("支线类别")).toBeInTheDocument();
     expect(screen.getByLabelText("支线区域")).toBeInTheDocument();
     expect(screen.getByLabelText("关联主线")).toBeInTheDocument();
+  });
+
+  it("renders 23 naturally ordered main chapter links headed as chapters", () => {
+    const storylineIds = [
+      "10",
+      "4+19",
+      "0",
+      "2",
+      "1",
+      "3",
+      "4",
+      "5",
+      "6",
+      "7",
+      "8",
+      "9",
+      "11",
+      "12",
+      "13",
+      "14",
+      "15",
+      "16",
+      "17",
+      "18",
+      "19",
+      "19+20",
+      "20",
+    ];
+    const mainManifest: MainManifest = {
+      schemaVersion: 2,
+      sourceDigest: "sha256:chapters",
+      totals: {
+        prologueChapters: "1 / 1",
+        mainQuests: "631 / 631",
+        mainStorylines: "22 / 22",
+      },
+      artifacts: {},
+      storylines: storylineIds.map((storylineId) => ({
+        storylineId,
+        chapterType: storylineId === "0" ? "prologue" : "main",
+        groupIds:
+          storylineId === "0"
+            ? []
+            : storylineId.split("+").map(Number),
+        slug: storylineId.replaceAll("+", "-"),
+        displayTitle:
+          storylineId === "0"
+            ? "序幕：遗忘之地"
+            : `故事线 ${storylineId}`,
+        questCount: storylineId === "0" ? 1 : 0,
+        questIds: storylineId === "0" ? [101901] : [],
+        cutsceneCount: 0,
+        storyPath: `main/storylines/${storylineId}.json`,
+        jsonPath: `main/downloads/${storylineId}.json`,
+        markdownPath: `main/downloads/${storylineId}.md`,
+      })),
+    };
+    const sideManifest: SideManifest = {
+      schemaVersion: 2,
+      sourceDigest: "sha256:chapters",
+      totals: {
+        classifiedNonMainQuests: 0,
+        narrativeQuestSummaries: 0,
+        sideStories: 0,
+        matches: 0,
+      },
+      artifacts: {},
+      mainDocumentDigests: {},
+      stories: [],
+    };
+
+    render(
+      <StoryNavigation
+        mainManifest={mainManifest}
+        sideManifest={sideManifest}
+        route={{ kind: "main", storylineId: "0" }}
+      />,
+    );
+
+    expect(screen.getByText("23 CHAPTERS")).toBeVisible();
+    const links = screen.getAllByTestId("main-storyline-link");
+    expect(links).toHaveLength(23);
+    const orderedIds = links.map(
+      (link) => link.querySelector("strong")?.textContent,
+    );
+    expect(orderedIds.slice(0, 2)).toEqual(["0", "1"]);
+    expect(orderedIds.indexOf("4")).toBeLessThan(
+      orderedIds.indexOf("4+19"),
+    );
+    expect(orderedIds.indexOf("4+19")).toBeLessThan(
+      orderedIds.indexOf("5"),
+    );
+    expect(orderedIds.indexOf("19")).toBeLessThan(
+      orderedIds.indexOf("19+20"),
+    );
+    expect(orderedIds.indexOf("19+20")).toBeLessThan(
+      orderedIds.indexOf("20"),
+    );
+    expect(orderedIds.indexOf("1")).toBeLessThan(
+      orderedIds.indexOf("10"),
+    );
+  });
+
+  it("normalizes empty and invalid main routes to active chapter 0 without match fetches", async () => {
+    const assertChapterZero = async (
+      fetchSpy: ReturnType<typeof installCinematicFixtureFetch>,
+    ) => {
+      expect(
+        await screen.findByRole("heading", {
+          level: 1,
+          name: "序幕：遗忘之地",
+        }),
+      ).toBeVisible();
+      expect(window.location.hash).toBe("#/story/0");
+      const chapterZeroLink = screen
+        .getAllByTestId("main-storyline-link")
+        .find((link) => link.querySelector("strong")?.textContent === "0");
+      expect(chapterZeroLink).toBeDefined();
+      expect(chapterZeroLink).toHaveAttribute("aria-current", "page");
+      expect(chapterZeroLink).toHaveClass("active");
+      const fetchPaths = fetchSpy.mock.calls.map(([input]) => String(input));
+      expect(
+        fetchPaths.some(
+          (path) =>
+            path.includes("matches/by-main/.json") ||
+            path.includes("matches/by-main/0.json"),
+        ),
+      ).toBe(false);
+      await userEvent.click(
+        screen.getByRole("button", { name: "查看本镜头参考" }),
+      );
+      expect(
+        screen.getByRole("link", { name: "过场证据 C1" }),
+      ).toHaveAttribute("href", expect.stringContaining("/0?"));
+    };
+
+    vi.restoreAllMocks();
+    window.location.hash = "#/story/0";
+    const directFetch = installCinematicFixtureFetch();
+    render(<App />);
+    await assertChapterZero(directFetch);
+    expect(screen.getByText(/PROLOGUE 0/)).toBeVisible();
+
+    cleanup();
+    vi.restoreAllMocks();
+    window.location.hash = "";
+    const emptyFetch = installCinematicFixtureFetch();
+    render(<App />);
+    await assertChapterZero(emptyFetch);
+
+    cleanup();
+    vi.restoreAllMocks();
+    window.location.hash = "#/main/not-a-chapter";
+    const invalidFetch = installCinematicFixtureFetch();
+    render(<App />);
+    await assertChapterZero(invalidFetch);
   });
 
   it("renders every screenplay block type with restrained semantic labels", async () => {

@@ -48,8 +48,12 @@ import type {
   SideMainMatch,
   SideManifest,
   SideStoryDocument,
+  ShotVideoReferenceData,
+  ShotVideoReferences,
   SourceQuest,
   SourceReference,
+  VideoCatalog,
+  VideoManifest,
 } from "./types";
 
 function useViewportWidth() {
@@ -165,13 +169,252 @@ async function loadQuest(refId: string): Promise<SourceQuest> {
   );
 }
 
+const maxVideoDurationMs = 7 * 24 * 60 * 60 * 1_000;
+
+function videoDataError(): Error {
+  return new Error("录像参考数据无效。");
+}
+
+function requireRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw videoDataError();
+  }
+  return value as Record<string, unknown>;
+}
+
+function requireString(
+  value: unknown,
+  options?: { maxLength?: number },
+): string {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value.length > (options?.maxLength ?? 1_024)
+  ) {
+    throw videoDataError();
+  }
+  return value;
+}
+
+export function requireSafeRelativePath(
+  value: unknown,
+  options?: {
+    extension?: RegExp;
+    prefix?: string;
+  },
+): string {
+  const path = requireString(value, { maxLength: 2_048 });
+  const segments = path.split("/");
+  if (
+    path.includes("%") ||
+    /[\u0000-\u001F\u007F]/.test(path) ||
+    path.includes("\\") ||
+    path.includes("?") ||
+    path.includes("#") ||
+    path.startsWith("/") ||
+    segments.some(
+      (segment) =>
+        segment === "" ||
+        segment === "." ||
+        segment === ".." ||
+        segment.includes(":"),
+    ) ||
+    (options?.prefix && !path.startsWith(options.prefix)) ||
+    (options?.extension && !options.extension.test(path))
+  ) {
+    throw videoDataError();
+  }
+  return path;
+}
+
+function requireBoundedInteger(
+  value: unknown,
+  minimum: number,
+  maximum: number,
+): number {
+  if (
+    typeof value !== "number" ||
+    !Number.isSafeInteger(value) ||
+    value < minimum ||
+    value > maximum
+  ) {
+    throw videoDataError();
+  }
+  return value;
+}
+
+function validateVideoManifestData(value: unknown): VideoManifest {
+  const candidate = requireRecord(value);
+  if (candidate.schemaVersion !== 1) {
+    throw videoDataError();
+  }
+  const catalogPath = requireSafeRelativePath(candidate.catalogPath, {
+    extension: /\.json$/i,
+  });
+  const byShotPathTemplate = requireString(
+    candidate.byShotPathTemplate,
+    { maxLength: 2_048 },
+  );
+  if (
+    (byShotPathTemplate.match(/\{shotId\}/g) ?? []).length !== 1
+  ) {
+    throw videoDataError();
+  }
+  requireSafeRelativePath(
+    byShotPathTemplate.replace("{shotId}", "shot-safe"),
+    { extension: /\.json$/i },
+  );
+  return {
+    schemaVersion: 1,
+    catalogPath,
+    byShotPathTemplate,
+  };
+}
+
+function validateVideoCatalogData(value: unknown): VideoCatalog {
+  const candidate = requireRecord(value);
+  if (
+    candidate.schemaVersion !== 1 ||
+    !Array.isArray(candidate.videos) ||
+    candidate.videos.length > 10_000
+  ) {
+    throw videoDataError();
+  }
+  const videoIds = new Set<string>();
+  const videos = candidate.videos.map((item) => {
+    const video = requireRecord(item);
+    const videoId = requireString(video.videoId, { maxLength: 256 });
+    if (videoIds.has(videoId)) {
+      throw videoDataError();
+    }
+    videoIds.add(videoId);
+    const relativePath = requireSafeRelativePath(video.relativePath, {
+      extension: /\.mp4$/i,
+    });
+    const displayName =
+      video.displayName === undefined
+        ? undefined
+        : requireString(video.displayName, { maxLength: 512 });
+    const title =
+      video.title === undefined
+        ? undefined
+        : requireString(video.title, { maxLength: 512 });
+    const durationMs =
+      video.durationMs === undefined
+        ? undefined
+        : requireBoundedInteger(
+            video.durationMs,
+            0,
+            maxVideoDurationMs,
+          );
+    return {
+      videoId,
+      relativePath,
+      displayName,
+      title,
+      durationMs,
+    };
+  });
+  return { schemaVersion: 1, videos };
+}
+
+function validateShotVideoReferencesData(
+  value: unknown,
+  expectedShotId: string,
+): ShotVideoReferences {
+  const candidate = requireRecord(value);
+  if (
+    candidate.schemaVersion !== 1 ||
+    candidate.shotId !== expectedShotId ||
+    (candidate.videoStatus !== "available" &&
+      candidate.videoStatus !== "missing") ||
+    (candidate.reviewStatus !== "reviewed" &&
+      candidate.reviewStatus !== "unreviewed") ||
+    !Array.isArray(candidate.videoReferences) ||
+    candidate.videoReferences.length > 100
+  ) {
+    throw videoDataError();
+  }
+  const videoReferences = candidate.videoReferences.map((item) => {
+    const reference = requireRecord(item);
+    const startMs = requireBoundedInteger(
+      reference.startMs,
+      0,
+      maxVideoDurationMs,
+    );
+    const endMs = requireBoundedInteger(
+      reference.endMs,
+      1,
+      maxVideoDurationMs,
+    );
+    if (
+      endMs <= startMs ||
+      typeof reference.confidence !== "number" ||
+      !Number.isFinite(reference.confidence) ||
+      reference.confidence < 0 ||
+      reference.confidence > 1 ||
+      !["high-confidence", "candidate", "unresolved"].includes(
+        String(reference.status),
+      ) ||
+      ![
+        "usable",
+        "commentary",
+        "gameplay-heavy",
+        "unresolved",
+      ].includes(String(reference.usage)) ||
+      (reference.reviewStatus !== "reviewed" &&
+        reference.reviewStatus !== "unreviewed") ||
+      !Array.isArray(reference.referenceFramePaths) ||
+      reference.referenceFramePaths.length > 20
+    ) {
+      throw videoDataError();
+    }
+    return {
+      videoId: requireString(reference.videoId, { maxLength: 256 }),
+      segmentId: requireString(reference.segmentId, {
+        maxLength: 256,
+      }),
+      startMs,
+      endMs,
+      confidence: reference.confidence,
+      status: reference.status as
+        | "high-confidence"
+        | "candidate"
+        | "unresolved",
+      usage: reference.usage as
+        | "usable"
+        | "commentary"
+        | "gameplay-heavy"
+        | "unresolved",
+      reviewStatus: reference.reviewStatus as
+        | "reviewed"
+        | "unreviewed",
+      referenceFramePaths: reference.referenceFramePaths.map((path) =>
+        requireSafeRelativePath(path, {
+          prefix: "frames/",
+          extension: /\.jpe?g$/i,
+        }),
+      ),
+    };
+  });
+  return {
+    schemaVersion: 1,
+    shotId: expectedShotId,
+    videoStatus: candidate.videoStatus,
+    reviewStatus: candidate.reviewStatus,
+    videoReferences,
+  };
+}
+
 interface CinematicAppProps {
   manifest: ManifestV2;
 }
 
 export function CinematicApp({ manifest }: CinematicAppProps) {
   const [route, setRoute] = useState<AppRoute>(() =>
-    normalizeRoute(parseHashRoute(window.location.hash)),
+    window.location.hash
+      ? normalizeRoute(parseHashRoute(window.location.hash))
+      : { kind: "main", storylineId: "" },
   );
   const [mainManifest, setMainManifest] = useState<MainManifest | null>(
     null,
@@ -182,6 +425,9 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
   const [screenplay, setScreenplay] = useState<
     MainStoryDocument | SideStoryDocument | null
   >(null);
+  const [screenplayError, setScreenplayError] = useState<string | null>(
+    null,
+  );
   const [questIndex, setQuestIndex] = useState<
     Record<string, SourceQuest>
   >({});
@@ -192,13 +438,24 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
   const [audit, setAudit] = useState<FullAuditReport | null>(null);
   const [searchOpen, setSearchOpen] = useState(route.kind === "search");
   const [navigationOpen, setNavigationOpen] = useState(false);
-  const [referenceOpen, setReferenceOpen] = useState(false);
+  const [referenceOpen, setReferenceOpen] = useState(
+    () =>
+      (route.kind === "main" || route.kind === "side") &&
+      Boolean(route.reference),
+  );
   const [error, setError] = useState<string | null>(null);
   const mainCache = useRef(new Map<string, MainStoryDocument>());
   const sideCache = useRef(new Map<string, SideStoryDocument>());
   const questCache = useRef(new Map<string, SourceQuest>());
   const cutsceneCache = useRef(new Map<string, CutsceneSource>());
   const matchCache = useRef(new Map<string, SideMainMatch[]>());
+  const videoManifestCache = useRef<Promise<VideoManifest> | null>(null);
+  const videoCatalogCache = useRef<Promise<VideoCatalog> | null>(null);
+  const shotVideoCache = useRef(
+    new Map<string, Promise<ShotVideoReferenceData | null>>(),
+  );
+  const hasLoadedScreenplay = useRef(false);
+  const referenceTrigger = useRef<HTMLButtonElement | null>(null);
   const compact = useViewportWidth() < 1280;
 
   useEffect(() => {
@@ -215,6 +472,15 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
     window.location.hash = hash;
     setRoute(normalizeRoute(parseHashRoute(hash)));
   }, []);
+
+  useEffect(() => {
+    if (
+      (route.kind === "main" || route.kind === "side") &&
+      route.reference
+    ) {
+      setReferenceOpen(true);
+    }
+  }, [route]);
 
   useEffect(() => {
     let cancelled = false;
@@ -255,15 +521,24 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
             storylineId:
               mainManifest.storylines[0]?.storylineId ?? "1",
           };
+    setScreenplayError(null);
     if (effectiveRoute.kind === "main") {
       const entry =
         mainManifest.storylines.find(
           (item) => item.storylineId === effectiveRoute.storylineId,
         ) ?? mainManifest.storylines[0];
       if (!entry) {
-        setError("主线清单为空。");
+        setScreenplay(null);
+        setScreenplayError("主线清单为空。");
         return;
       }
+      setScreenplay((current) =>
+        current &&
+        "storyline" in current &&
+        current.storyline.storylineId === entry.storylineId
+          ? current
+          : null,
+      );
       const cached = mainCache.current.get(entry.storylineId);
       const request = cached
         ? Promise.resolve(cached)
@@ -272,20 +547,39 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
             mainCache.current.set(entry.storylineId, validated);
             return validated;
           });
-      void request.then((value) => {
-        if (!cancelled) {
-          setScreenplay(value);
-        }
-      });
+      void request
+        .then((value) => {
+          if (!cancelled) {
+            hasLoadedScreenplay.current = true;
+            setScreenplay(value);
+          }
+        })
+        .catch((loadError) => {
+          if (!cancelled) {
+            setScreenplayError(
+              loadError instanceof Error
+                ? loadError.message
+                : "无法读取主线电影剧本。",
+            );
+          }
+        });
     } else {
       const entry =
         sideManifest.stories.find(
           (item) => item.sideStoryId === effectiveRoute.sideStoryId,
         ) ?? sideManifest.stories[0];
       if (!entry) {
-        setError("支线清单为空。");
+        setScreenplay(null);
+        setScreenplayError("支线清单为空。");
         return;
       }
+      setScreenplay((current) =>
+        current &&
+        "sideStory" in current &&
+        current.sideStory.sideStoryId === entry.sideStoryId
+          ? current
+          : null,
+      );
       const cached = sideCache.current.get(entry.sideStoryId);
       const request = cached
         ? Promise.resolve(cached)
@@ -294,16 +588,53 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
             sideCache.current.set(entry.sideStoryId, validated);
             return validated;
           });
-      void request.then((value) => {
-        if (!cancelled) {
-          setScreenplay(value);
-        }
-      });
+      void request
+        .then((value) => {
+          if (!cancelled) {
+            hasLoadedScreenplay.current = true;
+            setScreenplay(value);
+          }
+        })
+        .catch((loadError) => {
+          if (!cancelled) {
+            setScreenplayError(
+              loadError instanceof Error
+                ? loadError.message
+                : "无法读取支线电影剧本。",
+            );
+          }
+        });
     }
     return () => {
       cancelled = true;
     };
   }, [mainManifest, route, sideManifest]);
+
+  useEffect(() => {
+    if (!mainManifest || route.kind !== "main") {
+      return;
+    }
+    if (
+      mainManifest.storylines.some(
+        (entry) => entry.storylineId === route.storylineId,
+      )
+    ) {
+      return;
+    }
+    const firstEntry = mainManifest.storylines[0];
+    if (!firstEntry) {
+      return;
+    }
+    window.history.replaceState(
+      null,
+      "",
+      `#/story/${encodeURIComponent(firstEntry.storylineId)}`,
+    );
+    setRoute({
+      kind: "main",
+      storylineId: firstEntry.storylineId,
+    });
+  }, [mainManifest, route]);
 
   useEffect(() => {
     let cancelled = false;
@@ -322,9 +653,7 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
       void request.then((quest) => {
         if (!cancelled) {
           setQuestIndex({ [reference.refId]: quest });
-          if (compact) {
-            setReferenceOpen(true);
-          }
+          setReferenceOpen(true);
         }
       });
     } else {
@@ -343,9 +672,7 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
       void request.then((cutscene) => {
         if (!cancelled) {
           setCutsceneIndex({ [reference.refId]: cutscene });
-          if (compact) {
-            setReferenceOpen(true);
-          }
+          setReferenceOpen(true);
         }
       });
     } else {
@@ -360,6 +687,15 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
     if (route.kind !== "main" && route.kind !== "side") {
       setSupplements([]);
       return;
+    }
+    if (route.kind === "main") {
+      const entry = mainManifest?.storylines.find(
+        (item) => item.storylineId === route.storylineId,
+      );
+      if (!entry || entry.chapterType !== "main") {
+        setSupplements([]);
+        return;
+      }
     }
     const key =
       route.kind === "main"
@@ -388,7 +724,7 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
     return () => {
       cancelled = true;
     };
-  }, [route]);
+  }, [mainManifest, route]);
 
   useEffect(() => {
     if (route.kind !== "audit") {
@@ -497,6 +833,113 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
       ),
     [manifest.artifacts.searchIndexPath],
   );
+  const videoAssetBasePath = useMemo(() => {
+    const manifestPath = manifest.video?.manifestPath;
+    if (!manifestPath) {
+      return "";
+    }
+    const separator = manifestPath.lastIndexOf("/");
+    return separator >= 0 ? manifestPath.slice(0, separator + 1) : "";
+  }, [manifest.video?.manifestPath]);
+  const loadShotVideoReferences = useCallback(
+    async (shotId: string) => {
+      const video = manifest.video;
+      if (!video?.available) {
+        return null;
+      }
+      const videoManifestPath = requireSafeRelativePath(
+        video.manifestPath,
+        { extension: /\.json$/i },
+      );
+      const cached = shotVideoCache.current.get(shotId);
+      if (cached) {
+        return cached;
+      }
+      const pending = (async () => {
+        let videoManifestRequest = videoManifestCache.current;
+        if (!videoManifestRequest) {
+          const manifestRequest = loadStaticJson<VideoManifest>(
+            videoManifestPath,
+          ).then(validateVideoManifestData);
+          const retryableManifestRequest = manifestRequest.catch(
+            (loadError) => {
+              if (
+                videoManifestCache.current === retryableManifestRequest
+              ) {
+                videoManifestCache.current = null;
+              }
+              throw loadError;
+            },
+          );
+          videoManifestCache.current = retryableManifestRequest;
+          videoManifestRequest = retryableManifestRequest;
+        }
+        const videoManifest = await videoManifestRequest;
+        const shotPath = requireSafeRelativePath(
+          videoManifest.byShotPathTemplate.replace(
+            "{shotId}",
+            encodeURIComponent(shotId),
+          ),
+          { extension: /\.json$/i },
+        );
+        let catalogRequest = videoCatalogCache.current;
+        if (!catalogRequest) {
+          const loadCatalogRequest = loadStaticJson<unknown>(
+            `${videoAssetBasePath}${videoManifest.catalogPath}`,
+          ).then(validateVideoCatalogData);
+          const retryableCatalogRequest = loadCatalogRequest.catch(
+            (loadError) => {
+              if (
+                videoCatalogCache.current === retryableCatalogRequest
+              ) {
+                videoCatalogCache.current = null;
+              }
+              throw loadError;
+            },
+          );
+          videoCatalogCache.current = retryableCatalogRequest;
+          catalogRequest = retryableCatalogRequest;
+        }
+        const [catalog, references] = await Promise.all([
+          catalogRequest,
+          loadOptionalStaticJson<unknown>(
+            `${videoAssetBasePath}${shotPath}`,
+          ).then((value) =>
+            value === null
+              ? null
+              : validateShotVideoReferencesData(value, shotId),
+          ),
+        ]);
+        if (!references) {
+          return null;
+        }
+        const videoIds = new Set(
+          catalog.videos.map((entry) => entry.videoId),
+        );
+        if (
+          references.videoReferences.some(
+            (reference) => !videoIds.has(reference.videoId),
+          )
+        ) {
+          throw videoDataError();
+        }
+        return { catalog, references };
+      })();
+      const request = pending.catch((loadError) => {
+        if (shotVideoCache.current.get(shotId) === request) {
+          shotVideoCache.current.delete(shotId);
+        }
+        throw loadError;
+      });
+      shotVideoCache.current.set(shotId, request);
+      return request;
+    },
+    [
+      manifest.video?.available,
+      manifest.video?.manifestPath,
+      videoAssetBasePath,
+    ],
+  );
   const selectSearchResult = useCallback(
     (result: CinematicSearchIndexEntry) => {
       setSearchOpen(false);
@@ -522,18 +965,32 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
       : screenplay && "sideStory" in screenplay
         ? buildSideHash(screenplay.sideStory.sideStoryId)
         : buildMainHash("1");
+  const closeReference = useCallback(() => {
+    setReferenceOpen(false);
+    if (!compact && activeShotId) {
+      queueMicrotask(() => {
+        document.getElementById(activeShotId)?.focus();
+      });
+    }
+  }, [activeShotId, compact]);
 
   if (error) {
     return <div role="alert">{error}</div>;
   }
-  if (!mainManifest || !sideManifest || !screenplay) {
+  if (
+    !mainManifest ||
+    !sideManifest ||
+    (!screenplay &&
+      !screenplayError &&
+      !hasLoadedScreenplay.current)
+  ) {
     return <div className="loading">正在打开电影剧情档案…</div>;
   }
 
   const navigation = (
     <StoryNavigation
       mainDocument={
-        "storyline" in screenplay ? screenplay : null
+        screenplay && "storyline" in screenplay ? screenplay : null
       }
       mainManifest={mainManifest}
       route={route}
@@ -594,16 +1051,25 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
               storyKind={activeStoryKind}
             />
           ) : null}
-          {compact ? (
-            <Button
-              aria-label="打开剧情参考"
-              onClick={() => setReferenceOpen(true)}
-              variant="outline"
-            >
-              <BookOpenCheck aria-hidden="true" size={15} />
-              <span className="tool-label">参考</span>
-            </Button>
-          ) : null}
+          <Button
+            ref={referenceTrigger}
+            aria-label={
+              referenceOpen && !compact
+                ? "关闭剧情参考"
+                : "打开剧情参考"
+            }
+            onClick={() => {
+              if (referenceOpen && !compact) {
+                closeReference();
+              } else {
+                setReferenceOpen(true);
+              }
+            }}
+            variant="outline"
+          >
+            <BookOpenCheck aria-hidden="true" size={15} />
+            <span className="tool-label">参考</span>
+          </Button>
           <Button
             aria-label="打开完整审计"
             onClick={() => navigate("#/audit")}
@@ -614,23 +1080,78 @@ export function CinematicApp({ manifest }: CinematicAppProps) {
           </Button>
         </div>
       </header>
-      <div className="workspace">
+      <div
+        className={`workspace cinematic-workspace ${
+          referenceOpen ? "reference-open" : ""
+        }`.trim()}
+      >
         <div className="desktop-navigation">{navigation}</div>
         {route.kind === "audit" && audit ? (
-          <AuditView audit={audit} />
-        ) : (
+          <>
+            {audit.coverage.prologueChapters ? (
+              <section
+                aria-label="序幕覆盖指标"
+                className="audit-metrics"
+              >
+                <article>
+                  <span>序幕章节</span>
+                  <strong>
+                    {audit.coverage.prologueChapters}
+                  </strong>
+                </article>
+              </section>
+            ) : null}
+            <AuditView audit={audit} />
+          </>
+        ) : screenplayError ? (
+          <div className="loading" role="alert">
+            {screenplayError}
+          </div>
+        ) : screenplay ? (
           <ScreenplayView
             activeShotId={activeShotId}
             document={screenplay}
+            loadVideoReferences={
+              manifest.video?.available
+                ? loadShotVideoReferences
+                : undefined
+            }
             renderCitation={renderCitation}
+            videoAssetBasePath={videoAssetBasePath}
           />
+        ) : (
+          <div
+            aria-label="正在读取电影剧本…"
+            aria-live="polite"
+            className="loading"
+            role="status"
+          >
+            正在读取电影剧本…
+          </div>
         )}
-        <div className="desktop-evidence">{references}</div>
+        <div className="desktop-evidence" hidden={!referenceOpen}>
+          {references}
+        </div>
       </div>
       {compact ? (
         <Sheet
           closeLabel="关闭剧情参考"
-          onOpenChange={setReferenceOpen}
+          onOpenChange={(open) => {
+            if (open) {
+              setReferenceOpen(true);
+            } else {
+              setReferenceOpen(false);
+            }
+          }}
+          onCloseAutoFocus={(event) => {
+            if (activeShotId) {
+              event.preventDefault();
+              document.getElementById(activeShotId)?.focus();
+            } else {
+              event.preventDefault();
+              referenceTrigger.current?.focus();
+            }
+          }}
           open={referenceOpen}
           title="剧情参考"
         >

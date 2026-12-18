@@ -89,11 +89,7 @@ describe("responsive drawers and focus restoration", () => {
 
     render(<App />);
 
-    const trigger = await screen.findByRole("button", {
-      name: "打开剧情参考",
-    });
-    await userEvent.setup().click(trigger);
-    const dialog = screen.getByRole("dialog", { name: "剧情参考" });
+    const dialog = await screen.findByRole("dialog", { name: "剧情参考" });
     expect(
       within(dialog).getByRole("tab", { name: "补充建议" }),
     ).toHaveAttribute("aria-selected", "true");

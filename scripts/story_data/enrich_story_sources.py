@@ -9,6 +9,7 @@ import os
 import re
 import struct
 import tempfile
+from collections import defaultdict, deque
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -206,6 +207,140 @@ def _trigger_unit_ids(loa: dict[str, Any]) -> list[int]:
     return sorted(values)
 
 
+def _zone_evidence(
+    *,
+    quest_id: int,
+    table_zones: set[int],
+    binary_zones: set[int],
+    scene_candidates: list,
+    confirmed_cutscenes: list,
+) -> list[dict[str, Any]]:
+    sources: dict[int, set[str]] = defaultdict(set)
+    confirmed_zones = {
+        cutscene.zone_id
+        for cutscene in confirmed_cutscenes
+        if cutscene.zone_id > 0
+    }
+    eligible_scene_zones = table_zones | binary_zones | confirmed_zones
+    for zone_id in table_zones:
+        sources[zone_id].add("quest-zone-table")
+    for zone_id in binary_zones:
+        sources[zone_id].add("binary-scan")
+    for scene in scene_candidates:
+        if (
+            scene.cond_quest_id == quest_id
+            and scene.zone_id in eligible_scene_zones
+        ):
+            sources[scene.zone_id].add("scene-replay-condition")
+    for cutscene in confirmed_cutscenes:
+        if cutscene.zone_id > 0:
+            sources[cutscene.zone_id].add("confirmed-cutscene")
+    return [
+        {
+            "zoneId": zone_id,
+            "sources": sorted(values),
+        }
+        for zone_id, values in sorted(sources.items())
+    ]
+
+
+def _non_main_quest_chain(
+    initial_quest_ids: list[int],
+    quests_by_id: Mapping[int, dict[str, Any]],
+) -> list[int]:
+    result: list[int] = []
+    queued = deque(initial_quest_ids)
+    seen: set[int] = set()
+    while queued:
+        quest_id = queued.popleft()
+        if quest_id in seen:
+            continue
+        seen.add(quest_id)
+        quest = quests_by_id.get(quest_id)
+        if quest is None or quest.get("classification") != "non-main":
+            continue
+        result.append(quest_id)
+        for referenced_id in quest.get("referencedQuestIds") or []:
+            if referenced_id not in seen:
+                queued.append(referenced_id)
+    return result
+
+
+def _attach_dungeon_narrative_links(
+    quests: list[dict[str, Any]],
+    tables: StoryTableCatalog,
+    trigger_maps: Mapping[int, TriggerMapDocument],
+) -> None:
+    quests_by_id = {
+        int(quest["questId"]): quest
+        for quest in quests
+    }
+    trusted_sources = {
+        "quest-zone-table",
+        "scene-replay-condition",
+        "confirmed-cutscene",
+    }
+    for quest in quests:
+        quest["dungeonNarrativeQuestIds"] = []
+        quest["dungeonNarrativeLinks"] = []
+        stages = (quest.get("loaStructure") or {}).get("stages") or []
+        if (
+            quest.get("classification") != "main"
+            or not any(
+                stage.get("endCondition") == "ClearDungeon"
+                for stage in stages
+            )
+        ):
+            continue
+
+        linked_ids: list[int] = []
+        for zone_evidence in quest.get("zoneEvidence") or []:
+            zone_id = int(zone_evidence["zoneId"])
+            zone_sources = set(zone_evidence.get("sources") or [])
+            if not zone_sources & trusted_sources:
+                continue
+            initial_ids = list(
+                tables.dungeon_initial_quests.get(zone_id, [])
+            )
+            chain = _non_main_quest_chain(initial_ids, quests_by_id)
+            if not chain:
+                continue
+
+            trigger_quest_ids = {
+                condition_quest_id
+                for unit in (
+                    trigger_maps.get(zone_id).units.values()
+                    if trigger_maps.get(zone_id) is not None
+                    else []
+                )
+                for condition_quest_id in unit.quest_conditions
+            }
+            reasons = [
+                "zone-level-initial-quest",
+                *sorted(zone_sources & trusted_sources),
+            ]
+            if trigger_quest_ids & set(chain):
+                reasons.append("trigger-quest-condition")
+            for quest_id in chain:
+                if quest_id not in linked_ids:
+                    linked_ids.append(quest_id)
+            quest["dungeonNarrativeLinks"].append(
+                {
+                    "zoneId": zone_id,
+                    "initialQuestIds": initial_ids,
+                    "questIds": chain,
+                    "confidence": (
+                        "confirmed"
+                        if "trigger-quest-condition" in reasons
+                        or "confirmed-cutscene" in reasons
+                        else "supported"
+                    ),
+                    "reasons": reasons,
+                }
+            )
+        quest["dungeonNarrativeQuestIds"] = linked_ids
+
+
 def _resolved_cutscene_dict(item) -> dict[str, Any]:
     return {
         "cutsceneId": item.cutscene_id,
@@ -356,15 +491,14 @@ def enrich_story_sources(
     ):
         quest_id = int(canonical_quest["questId"])
         loa = loa_by_id[quest_id]
-        zones = sorted(
-            set(tables.quest_zones.get(quest_id, []))
-            | set(
-                _quest_zone_candidates(
-                    efgame_root / _QUEST_RELATIVE_PATH / f"{quest_id}.loa",
-                    zone_ids,
-                )
+        table_zones = set(tables.quest_zones.get(quest_id, []))
+        binary_zones = set(
+            _quest_zone_candidates(
+                efgame_root / _QUEST_RELATIVE_PATH / f"{quest_id}.loa",
+                zone_ids,
             )
         )
+        zones = sorted(table_zones | binary_zones)
         trigger_unit_ids = _trigger_unit_ids(loa)
         explicit_cutscenes = list(loa.get("explicitCutsceneIds") or [])
         scene_candidates = list(scenes_by_cond_quest.get(quest_id, []))
@@ -425,6 +559,13 @@ def enrich_story_sources(
                     or []
                 ),
                 "zones": zones,
+                "zoneEvidence": _zone_evidence(
+                    quest_id=quest_id,
+                    table_zones=table_zones,
+                    binary_zones=binary_zones,
+                    scene_candidates=scene_candidates,
+                    confirmed_cutscenes=resolution.confirmed,
+                ),
                 "triggerUnitIds": trigger_unit_ids,
                 "cutsceneIds": confirmed_ids,
                 "cutsceneCandidateIds": candidate_ids,
@@ -448,6 +589,8 @@ def enrich_story_sources(
             }
         )
         quests.append(quest)
+
+    _attach_dungeon_narrative_links(quests, tables, trigger_maps)
 
     characters = [
         {

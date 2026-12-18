@@ -31,6 +31,7 @@ function createBuild(options?: {
   sourceDigest?: string;
   fixtureMarker?: boolean;
   narrativeQuestCount?: number;
+  includePrologue?: boolean;
 }) {
   const root = fs.mkdtempSync(
     path.join(os.tmpdir(), "story-explorer-preflight-"),
@@ -41,23 +42,34 @@ function createBuild(options?: {
   fs.mkdirSync(storyData, { recursive: true });
   fs.writeFileSync(path.join(dist, "index.html"), "<!doctype html>");
 
-  const storylineIds = Array.from({ length: 22 }, (_, index) =>
+  const canonicalStorylineIds = Array.from({ length: 22 }, (_, index) =>
     String(index + 1),
   );
+  const storylineIds = options?.includePrologue
+    ? ["0", ...canonicalStorylineIds]
+    : canonicalStorylineIds;
   let nextQuestId = 1;
   let remainingMainQuests = 631;
   const mainEntries = storylineIds.map((storylineId, index) => {
+    const prologue = storylineId === "0";
     const remainingStorylines = storylineIds.length - index;
-    const questCount = Math.ceil(
-      remainingMainQuests / remainingStorylines,
-    );
-    remainingMainQuests -= questCount;
-    const questIds = Array.from(
-      { length: questCount },
-      () => nextQuestId++,
-    );
+    const questCount = prologue
+      ? 1
+      : Math.ceil(remainingMainQuests / remainingStorylines);
+    if (!prologue) {
+      remainingMainQuests -= questCount;
+    }
+    const questIds = prologue
+      ? [101901]
+      : Array.from(
+          { length: questCount },
+          () => nextQuestId++,
+        );
     const entry = {
       storylineId,
+      ...(options?.includePrologue
+        ? { chapterType: prologue ? "prologue" : "main" }
+        : {}),
       displayTitle: `主线 ${storylineId}`,
       questCount,
       questIds,
@@ -69,10 +81,55 @@ function createBuild(options?: {
       schemaVersion: 2,
       storyline: {
         storylineId,
+        ...(options?.includePrologue
+          ? { chapterType: prologue ? "prologue" : "main" }
+          : {}),
         displayTitle: entry.displayTitle,
       },
       questIds,
-      scenes: [],
+      supportingQuestIds: storylineId === "1" ? [201002, 201003] : [],
+      scenes:
+        storylineId === "1"
+          ? [
+              {
+                sceneId: "scene-1-001",
+                sequence: 1,
+                headingZh: "外景 · 通往莱恩哈特的山路 · 夜",
+                questIds: [questIds[0], 201002, 201003],
+                cutsceneIds: [],
+                shots: [
+                  {
+                    shotId: "shot-1-001",
+                    sequence: 1,
+                    characterAssessment: "identified",
+                    characters: [],
+                    blocks: [
+                      {
+                        blockId: "block-1-001",
+                        type: "action",
+                        textZh:
+                          "马车冲到悬崖边，冒险家将艾伦一把拽了上来，随后两人继续前往大殿堂。",
+                        provenance: {
+                          mode: "adapted",
+                          evidenceIds: [
+                            "Q201002:stageObjective:0002",
+                            "Q201003:summary:0001",
+                          ],
+                        },
+                      },
+                    ],
+                    provenance: {
+                      questEvidenceIds: [
+                        "Q201002:stageObjective:0002",
+                        "Q201003:summary:0001",
+                      ],
+                      cutsceneEvidenceIds: [],
+                    },
+                  },
+                ],
+              },
+            ]
+          : [],
     };
     writeJson(root, entry.storyPath, document);
     writeJson(root, entry.jsonPath, document);
@@ -81,33 +138,35 @@ function createBuild(options?: {
       `# ${entry.displayTitle}\n`,
       "utf8",
     );
-    writeJson(root, `matches/by-main/${storylineId}.json`, {
-      schemaVersion: 2,
-      storylineId,
-      matches:
-        storylineId === "1"
-          ? [
-              {
-                sideStoryId: "S632",
-                level: "high",
-                target: {
-                  storylineId: "1",
-                  sceneId: "scene-1",
-                  shotId: "shot-1",
-                },
-                placement: "after",
-                explanationZh: "共享地点与任务依赖。",
-                evidenceSignals: [
-                  {
-                    kind: "shared-zone",
-                    values: ["阿尔忒弥斯"],
+    if (!prologue) {
+      writeJson(root, `matches/by-main/${storylineId}.json`, {
+        schemaVersion: 2,
+        storylineId,
+        matches:
+          storylineId === "1"
+            ? [
+                {
+                  sideStoryId: "S632",
+                  level: "high",
+                  target: {
+                    storylineId: "1",
+                    sceneId: "scene-1",
+                    shotId: "shot-1",
                   },
-                ],
-                defaultRecommendation: true,
-              },
-            ]
-          : [],
-    });
+                  placement: "after",
+                  explanationZh: "共享地点与任务依赖。",
+                  evidenceSignals: [
+                    {
+                      kind: "shared-zone",
+                      values: ["阿尔忒弥斯"],
+                    },
+                  ],
+                  defaultRecommendation: true,
+                },
+              ]
+            : [],
+      });
+    }
     return entry;
   });
 
@@ -186,6 +245,9 @@ function createBuild(options?: {
     schemaVersion: 2,
     sourceDigest,
     totals: {
+      ...(options?.includePrologue
+        ? { prologueChapters: "1 / 1" }
+        : {}),
       mainQuests: "631 / 631",
       mainStorylines: "22 / 22",
     },
@@ -224,6 +286,9 @@ function createBuild(options?: {
     sourceDigest,
     coverage: {
       quests: "4006 / 4006",
+      ...(options?.includePrologue
+        ? { prologueChapters: "1 / 1" }
+        : {}),
       mainQuests: "631 / 631",
       mainStorylines: "22 / 22",
       classifiedNonMainQuests: "3375 / 3375",
@@ -240,6 +305,9 @@ function createBuild(options?: {
     counts: {
       quests: 4006,
       mainQuests: 631,
+      ...(options?.includePrologue
+        ? { prologueChapters: 1, mainChapters: 23 }
+        : {}),
       mainStorylines: 22,
       nonMainQuests: 3375,
       narrativeSideQuests: narrativeQuestCount,
@@ -249,6 +317,9 @@ function createBuild(options?: {
     main: {
       manifestPath: "main/manifest.json",
       questCount: 631,
+      ...(options?.includePrologue
+        ? { prologueCount: 1, chapterCount: 23 }
+        : {}),
       storylineCount: 22,
     },
     side: {
@@ -371,6 +442,160 @@ describe("real-artifact E2E preflight", () => {
     );
   });
 
+  it("rejects a candidate that loses the storyline-1 cliff rescue", () => {
+    const root = createBuild();
+    const story = readJson(root, "main/storylines/1.json");
+    story.scenes = [];
+    writeJson(root, "main/storylines/1.json", story);
+
+    const result = runPreflight(root);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "storyline 1 must include the cliff rescue and cathedral continuation",
+    );
+  });
+
+  it("enforces 23 chapters when prologue totals are declared", () => {
+    const root = createBuild();
+    const mainManifest = readJson(root, "main/manifest.json");
+    const manifest = readJson(root, "manifest.json");
+    const audit = readJson(root, "audit-report.json");
+    mainManifest.totals = {
+      ...(mainManifest.totals as JsonObject),
+      prologueChapters: "1 / 1",
+    };
+    manifest.counts = {
+      ...(manifest.counts as JsonObject),
+      prologueChapters: 1,
+      mainChapters: 23,
+    };
+    manifest.main = {
+      ...(manifest.main as JsonObject),
+      prologueCount: 1,
+      chapterCount: 23,
+    };
+    audit.coverage = {
+      ...(audit.coverage as JsonObject),
+      prologueChapters: "1 / 1",
+    };
+    writeJson(root, "main/manifest.json", mainManifest);
+    writeJson(root, "manifest.json", manifest);
+    writeJson(root, "audit-report.json", audit);
+
+    const result = runPreflight(root);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "declared prologue requires 23 ordered main chapters",
+    );
+  });
+
+  it("rejects a prologue-aware main manifest with legacy root and audit metadata", () => {
+    const root = createBuild({ includePrologue: true });
+    const manifest = readJson(root, "manifest.json");
+    const audit = readJson(root, "audit-report.json");
+    manifest.counts = {
+      quests: 4006,
+      mainQuests: 631,
+      mainStorylines: 22,
+      nonMainQuests: 3375,
+      narrativeSideQuests: 3325,
+      sideStories: 2,
+      matches: 1,
+    };
+    manifest.main = {
+      manifestPath: "main/manifest.json",
+      questCount: 631,
+      storylineCount: 22,
+    };
+    audit.coverage = {
+      quests: "4006 / 4006",
+      mainQuests: "631 / 631",
+      mainStorylines: "22 / 22",
+      classifiedNonMainQuests: "3375 / 3375",
+      narrativeSideSummaries: "all / all",
+      sideScreenplays: "all / all",
+    };
+    writeJson(root, "manifest.json", manifest);
+    writeJson(root, "audit-report.json", audit);
+
+    const result = runPreflight(root);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "prologue metadata must be declared consistently",
+    );
+  });
+
+  it("rejects manifest/document chapter identity and type mismatches", () => {
+    const root = createBuild({ includePrologue: true });
+    const storyDocument = readJson(root, "main/storylines/0.json");
+    storyDocument.storyline = {
+      ...(storyDocument.storyline as JsonObject),
+      chapterType: "main",
+    };
+    writeJson(root, "main/storylines/0.json", storyDocument);
+    const downloadDocument = readJson(root, "main/downloads/1.json");
+    downloadDocument.storyline = {
+      ...(downloadDocument.storyline as JsonObject),
+      storylineId: "2",
+    };
+    writeJson(root, "main/downloads/1.json", downloadDocument);
+
+    const result = runPreflight(root);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "main storyline 0 document chapterType must match its manifest entry",
+    );
+    expect(result.stderr).toContain(
+      "main storyline 1 document storylineId must match its manifest entry",
+    );
+  });
+
+  it("requires match shards only for canonical main chapters", () => {
+    const root = createBuild({ includePrologue: true });
+
+    const result = runPreflight(root);
+
+    expect(result.status).toBe(0);
+    expect(result.stderr).not.toContain("matches/by-main/0.json");
+  });
+
+  it("rejects a by-main shard for prologue chapter 0", () => {
+    const root = createBuild({ includePrologue: true });
+    writeJson(root, "matches/by-main/0.json", {
+      schemaVersion: 2,
+      storylineId: "0",
+      matches: [],
+    });
+
+    const result = runPreflight(root);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "prologue chapter 0 must not have a by-main match shard",
+    );
+  });
+
+  it("still requires every canonical by-main shard with a prologue", () => {
+    const root = createBuild({ includePrologue: true });
+    fs.rmSync(
+      path.join(root, "dist", "story-data", "matches", "by-main", "1.json"),
+    );
+
+    const result = runPreflight(root);
+
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "missing main match shard: matches/by-main/1.json",
+    );
+    expect(result.stderr).not.toContain(
+      "missing main match shard: matches/by-main/0.json",
+    );
+  });
+
   it("requires candidate builds to omit release attestation", () => {
     const root = createBuild();
     writeJson(root, "release-attestation.json", {
@@ -398,5 +623,5 @@ describe("real-artifact E2E preflight", () => {
     expect(fixtureSource.stderr).toContain(
       "known app fixture manifest",
     );
-  });
+  }, 15_000);
 });

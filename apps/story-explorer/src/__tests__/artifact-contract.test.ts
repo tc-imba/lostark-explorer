@@ -11,6 +11,7 @@ import {
   validateSideStoryDocument,
   validateStorylineDocument,
 } from "../lib/artifactValidation";
+import { requireSafeRelativePath } from "../CinematicApp";
 import type {
   MainStoryDocument,
   Manifest,
@@ -19,6 +20,8 @@ import type {
   SideStoryDocument,
   StorylineDocument,
   StorylineManifestEntry,
+  VideoCatalog,
+  VideoManifest,
 } from "../types";
 
 function mainDocumentV2(): MainStoryDocument {
@@ -26,6 +29,7 @@ function mainDocumentV2(): MainStoryDocument {
     schemaVersion: 2,
     storyline: {
       storylineId: "1",
+      chapterType: "main",
       groupIds: [1],
       slug: "1",
       displayTitle: "钥之石板与边境灾祸",
@@ -187,11 +191,17 @@ describe("generator artifact contract", () => {
       sourceDigest: "sha256:fixture",
       main: {
         manifestPath: "main/manifest.json",
+        prologueCount: 1,
+        chapterCount: 23,
         storylineCount: 22,
       },
       side: {
         manifestPath: "side/manifest.json",
         storyCount: 1905,
+      },
+      video: {
+        manifestPath: "video/manifest.json",
+        available: true,
       },
       artifacts: {
         searchIndexPath: "search-index.json",
@@ -200,6 +210,74 @@ describe("generator artifact contract", () => {
     };
 
     expect(validateManifestV2(manifest)).toEqual(manifest);
+  });
+
+  it("describes video manifests and usable catalog source metadata", () => {
+    const videoManifest: VideoManifest = {
+      schemaVersion: 1,
+      catalogPath: "video-catalog.json",
+      byShotPathTemplate: "alignments/by-shot/{shotId}.json",
+    };
+    const catalog: VideoCatalog = {
+      schemaVersion: 1,
+      videos: [
+        {
+          videoId: "video-a",
+          displayName: "边境灾祸录像",
+          relativePath: "主线录像/边境灾祸.mp4",
+          durationMs: 10_000,
+        },
+      ],
+    };
+
+    expect(videoManifest.catalogPath).toBe("video-catalog.json");
+    expect(catalog.videos[0]).toMatchObject({
+      displayName: "边境灾祸录像",
+      relativePath: "主线录像/边境灾祸.mp4",
+    });
+  });
+
+  it.each([
+    "frames/video-a/clip:stream.jpg",
+    "frames/video-a/%00frame.jpg",
+    "frames/%2e%2e/secret.jpg",
+    "frames/%252e%252e/secret.jpg",
+    "frames/%25252e%25252e/secret.jpg",
+    "frames/%2525252e%2525252e/secret.jpg",
+    "frames/video-a%2Fsecret/frame.jpg",
+    "frames/video-a%5Csecret/frame.jpg",
+    "frames/video-a/%ZZframe.jpg",
+    "frames/video-a/100%frame.jpg",
+  ])("rejects unsafe video artifact path %s", (path) => {
+    expect(() =>
+      requireSafeRelativePath(path, {
+        prefix: "frames/",
+        extension: /\.jpe?g$/i,
+      }),
+    ).toThrow("录像参考数据无效。");
+  });
+
+  it("accepts a safe video artifact path", () => {
+    expect(
+      requireSafeRelativePath(
+        "frames/video-a/segment/first.jpg",
+        {
+          prefix: "frames/",
+          extension: /\.jpe?g$/i,
+        },
+      ),
+    ).toBe("frames/video-a/segment/first.jpg");
+    expect(
+      requireSafeRelativePath("frames/录像 A/关键 帧.jpeg", {
+        prefix: "frames/",
+        extension: /\.jpe?g$/i,
+      }),
+    ).toBe("frames/录像 A/关键 帧.jpeg");
+    expect(
+      requireSafeRelativePath("主线 录像/边境 灾祸.mp4", {
+        extension: /\.mp4$/i,
+      }),
+    ).toBe("主线 录像/边境 灾祸.mp4");
   });
 
   it("validates main and side shot provenance and character analysis", () => {

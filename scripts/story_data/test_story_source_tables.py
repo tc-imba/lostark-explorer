@@ -173,6 +173,28 @@ class StorySourceTableTests(unittest.TestCase):
                 """,
             ],
         )
+        self._create_database(
+            "EFTable_ZoneLevel.db",
+            [
+                """
+                CREATE TABLE ZoneLevel (
+                    PrimaryKey INTEGER,
+                    InitialDungeonQuest01 INTEGER,
+                    InitialDungeonQuest02 INTEGER,
+                    InitialDungeonQuest03 INTEGER,
+                    InitialDungeonQuest04 INTEGER,
+                    InitialDungeonQuest05 INTEGER,
+                    InitialDungeonQuest06 INTEGER,
+                    InitialDungeonQuest07 INTEGER
+                )
+                """,
+                """
+                INSERT INTO ZoneLevel VALUES (
+                    10212, 201001, 0, 0, 0, 0, 0, 0
+                )
+                """,
+            ],
+        )
 
     def test_reads_required_story_tables(self):
         catalog = read_story_tables(self.root)
@@ -186,6 +208,10 @@ class StorySourceTableTests(unittest.TestCase):
         self.assertEqual(
             [4501101, 4501102],
             catalog.quest_alternates[4501990],
+        )
+        self.assertEqual(
+            {10212: [201001]},
+            catalog.dungeon_initial_quests,
         )
         self.assertEqual(2027, catalog.quest_policies[202001].disable_year)
         self.assertEqual("tip.name.npc.armen", catalog.npc_rows[20015].name_key)
@@ -209,7 +235,7 @@ class StorySourceTableTests(unittest.TestCase):
         ):
             read_story_tables(self.root)
 
-        self.assertEqual(6, len(uris))
+        self.assertEqual(7, len(uris))
         self.assertTrue(all("mode=ro" in uri for uri in uris))
 
 

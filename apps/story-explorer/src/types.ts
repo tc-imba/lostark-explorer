@@ -52,6 +52,10 @@ export type AdaptationKind =
   | "inferred-action"
   | "inferred-setting"
   | "inferred-character"
+  | "connective-prose"
+  | "discontinuity-marker"
+  | "screenplay-action"
+  | "screenplay-prose"
   | "other";
 
 export interface Provenance {
@@ -78,6 +82,7 @@ export interface CharacterAttribution {
 export type ScreenplayBlockType =
   | "action"
   | "dialogue"
+  | "discontinuity"
   | "fact"
   | "choice"
   | "visual"
@@ -281,6 +286,7 @@ export interface CinematicBlock {
   blockId: string;
   type: ScreenplayBlockType;
   textZh: string;
+  speakerZh?: string;
   provenance: CinematicBlockProvenance;
 }
 
@@ -302,6 +308,12 @@ export interface CinematicScene {
   headingZh: string;
   questIds: number[];
   cutsceneIds: string[];
+  transition?: {
+    status: "continuous" | "inferred" | "discontinuous";
+    textZh: string;
+    evidenceIds: string[];
+    reasons: string[];
+  };
   shots: ScreenplayShot[];
 }
 
@@ -323,6 +335,7 @@ export interface CinematicDisposition {
 
 export interface CinematicMetrics {
   questCount: number;
+  supportingQuestCount?: number;
   cutsceneCount: number;
   sceneCount: number;
   shotCount: number;
@@ -332,6 +345,7 @@ export interface CinematicMetrics {
 
 export interface MainStorylineDefinition {
   storylineId: string;
+  chapterType: "prologue" | "main";
   groupIds: number[];
   slug: string;
   displayTitle: string;
@@ -452,6 +466,7 @@ export interface MatchShard {
 
 export interface MainManifestEntry {
   storylineId: string;
+  chapterType: "prologue" | "main";
   groupIds: number[];
   slug: string;
   displayTitle: string;
@@ -467,6 +482,7 @@ export interface MainManifest {
   schemaVersion: 2;
   sourceDigest: string;
   totals: {
+    prologueChapters: string;
     mainQuests: string;
     mainStorylines: string;
   };
@@ -509,11 +525,17 @@ export interface ManifestV2 {
   sourceDigest: string;
   main: {
     manifestPath: string;
+    prologueCount?: number;
+    chapterCount?: number;
     storylineCount: number;
   };
   side: {
     manifestPath: string;
     storyCount: number;
+  };
+  video?: {
+    manifestPath: string;
+    available: boolean;
   };
   artifacts: {
     searchIndexPath: string;
@@ -525,6 +547,61 @@ export interface ManifestV2 {
     allSideSummariesMarkdownPath?: string;
     allSideScreenplaysJsonPath?: string;
   };
+}
+
+export interface VideoManifest {
+  schemaVersion: 1;
+  catalogPath: string;
+  byShotPathTemplate: string;
+}
+
+export interface VideoCatalogEntry {
+  videoId: string;
+  relativePath: string;
+  displayName?: string;
+  title?: string;
+  durationMs?: number;
+}
+
+export interface VideoCatalog {
+  schemaVersion: 1;
+  videos: VideoCatalogEntry[];
+}
+
+export type VideoReferenceStatus =
+  | "high-confidence"
+  | "candidate"
+  | "unresolved";
+export type VideoReferenceUsage =
+  | "usable"
+  | "commentary"
+  | "gameplay-heavy"
+  | "unresolved";
+export type VideoReviewStatus = "reviewed" | "unreviewed";
+
+export interface ShotVideoReference {
+  videoId: string;
+  segmentId: string;
+  startMs: number;
+  endMs: number;
+  confidence: number;
+  status: VideoReferenceStatus;
+  usage: VideoReferenceUsage;
+  reviewStatus: VideoReviewStatus;
+  referenceFramePaths: string[];
+}
+
+export interface ShotVideoReferences {
+  schemaVersion: 1;
+  shotId: string;
+  videoStatus: "available" | "missing";
+  reviewStatus: VideoReviewStatus;
+  videoReferences: ShotVideoReference[];
+}
+
+export interface ShotVideoReferenceData {
+  catalog: VideoCatalog;
+  references: ShotVideoReferences;
 }
 
 export interface SourceReference {
@@ -561,6 +638,7 @@ export interface FullAuditReport {
   sourceDigest: string;
   coverage: {
     quests: string;
+    prologueChapters: string;
     mainQuests: string;
     mainStorylines: string;
     classifiedNonMainQuests: string;

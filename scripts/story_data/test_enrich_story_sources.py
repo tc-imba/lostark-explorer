@@ -27,7 +27,9 @@ def canonical_fixture() -> dict:
                 "sourcePath": f"Quest/{quest_id}.loa",
                 "isMainStoryInferred": quest_id == 1,
                 "mainGroupIds": [1] if quest_id == 1 else [],
-                "referencedQuestIds": [],
+                "referencedQuestIds": (
+                    [quest_id + 1] if quest_id in (2, 3) else []
+                ),
                 "explicitLocalizationKeys": [f"que.{quest_id}.title"],
                 "texts": [
                     {
@@ -63,17 +65,32 @@ def loa_rows_fixture() -> list[dict]:
                 }
             ],
             "referencedQuestIds": [2],
+            "stages": [
+                {
+                    "index": 1,
+                    "endCondition": "ClearDungeon",
+                    "locKeys": ["que.1.01_01"],
+                }
+            ],
+        },
+        {
+            "questId": 2,
+            "relationships": [],
+            "referencedQuestIds": [3],
             "stages": [],
         },
-        *[
-            {
-                "questId": quest_id,
-                "relationships": [],
-                "referencedQuestIds": [],
-                "stages": [],
-            }
-            for quest_id in (2, 3, 4)
-        ],
+        {
+            "questId": 3,
+            "relationships": [],
+            "referencedQuestIds": [4],
+            "stages": [],
+        },
+        {
+            "questId": 4,
+            "relationships": [],
+            "referencedQuestIds": [],
+            "stages": [],
+        },
     ]
 
 
@@ -93,9 +110,24 @@ def story_tables_fixture() -> StoryTableCatalog:
                 scene_index=4,
                 scene_sub_index=0,
                 source_row=1,
-            )
+            ),
+            9000101: SceneReplayRow(
+                scene_replay_id=9000101,
+                secondary_key=0,
+                name="无关职业序章",
+                zone_id=99999,
+                trigger_unit_index=10001,
+                cond_quest_id=1,
+                scene_group_name_key="scene.group.prologue",
+                scene_name_key="scene.name.9000101",
+                scene_group_index=9,
+                scene_index=1,
+                scene_sub_index=0,
+                source_row=2,
+            ),
         },
         quest_zones={1: [10201]},
+        dungeon_initial_quests={10201: [2]},
         quest_alternates={},
         quest_policies={},
         npc_rows={},
@@ -166,7 +198,7 @@ class EnrichStorySourcesTests(unittest.TestCase):
                 "quests": 4,
                 "main": 1,
                 "nonMain": 3,
-                "cutscenes": 1,
+                "cutscenes": 2,
                 "characters": 0,
             },
             result["counts"],
@@ -177,6 +209,28 @@ class EnrichStorySourcesTests(unittest.TestCase):
             loaded["quests"][0]["relationships"][0]["type"],
         )
         self.assertEqual(["C1000104"], loaded["quests"][0]["cutsceneIds"])
+        self.assertEqual(
+            [2, 3, 4],
+            loaded["quests"][0]["dungeonNarrativeQuestIds"],
+        )
+        self.assertIn(
+            {
+                "zoneId": 10201,
+                "sources": [
+                    "confirmed-cutscene",
+                    "quest-zone-table",
+                    "scene-replay-condition",
+                ],
+            },
+            loaded["quests"][0]["zoneEvidence"],
+        )
+        self.assertNotIn(
+            99999,
+            [
+                item["zoneId"]
+                for item in loaded["quests"][0]["zoneEvidence"]
+            ],
+        )
         self.assertEqual("confirmed", loaded["cutscenes"][0]["status"])
         self.assertEqual(
             ["艾伦接住石板。", "边境传来警报。"],

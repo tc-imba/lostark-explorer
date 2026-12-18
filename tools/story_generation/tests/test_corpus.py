@@ -3,7 +3,9 @@ import json
 import tempfile
 from pathlib import Path
 
+from scripts.story_data.story_source_contracts import validate_story_source
 from tools.story_generation.corpus import (
+    CorpusError,
     PILOT_CHAIN,
     build_main_corpus,
     build_corpus,
@@ -31,6 +33,37 @@ class CorpusTests(unittest.TestCase):
         cls.document = load_canonical(CANONICAL)
         cls.aid = load_compact_aid(COMPACT)
         cls.corpus = build_corpus(cls.document, cls.aid)
+        cls.main_source = load_enriched_source(ENRICHED)
+        cls.main_corpus = build_main_corpus(cls.main_source)
+
+    def source_with_promoted_prologue_quest(
+        self,
+        prologue_quest_id: int,
+    ) -> dict:
+        demoted_main_quest_id = 202001
+        quests = []
+        for quest in self.main_source["quests"]:
+            if quest["questId"] == prologue_quest_id:
+                quest = {
+                    **quest,
+                    "classification": "main",
+                    "isMainStoryInferred": True,
+                    "mainGroupIds": [1],
+                }
+            elif quest["questId"] == demoted_main_quest_id:
+                quest = {
+                    **quest,
+                    "classification": "non-main",
+                    "isMainStoryInferred": False,
+                    "mainGroupIds": [],
+                }
+            quests.append(quest)
+        return validate_story_source(
+            {
+                **self.main_source,
+                "quests": quests,
+            }
+        )
 
     def test_loads_verified_canonical_export_and_selects_exact_main_corpus(self):
         self.assertTrue(self.document["mainStoryMembershipInferred"])
@@ -237,14 +270,40 @@ class CorpusTests(unittest.TestCase):
         )
 
     def test_main_corpus_reads_confirmed_cutscenes_from_enriched_source(self):
-        source = load_enriched_source(ENRICHED)
-        corpus = build_main_corpus(source)
+        corpus = self.main_corpus
 
         q202001 = next(
             quest for quest in corpus["quests"] if quest["questId"] == 202001
         )
         self.assertEqual(["C1000104"], q202001["cutsceneIds"])
         self.assertEqual(631, len(corpus["quests"]))
+        storyline_1 = next(
+            storyline
+            for storyline in corpus["storylines"]
+            if storyline["storylineId"] == "1"
+        )
+        self.assertEqual(
+            [201001, 201002, 201003, 203002, 202007],
+            storyline_1["supportingQuestIds"],
+        )
+        self.assertEqual(
+            [201001, 201002, 201003],
+            next(
+                quest
+                for quest in corpus["quests"]
+                if quest["questId"] == 201004
+            )["dungeonNarrativeQuestIds"],
+        )
+        self.assertEqual(
+            5,
+            len(
+                [
+                    quest
+                    for quest in corpus["supportingQuests"]
+                    if "1" in quest["supportingStorylineIds"]
+                ]
+            ),
+        )
         self.assertEqual(22, len(corpus["storylines"]))
         self.assertEqual(
             sorted(
@@ -260,6 +319,284 @@ class CorpusTests(unittest.TestCase):
             ],
         )
 
+    def test_builds_separate_prologue_without_changing_canonical_coverage(self):
+        corpus = self.main_corpus
+        prologue = corpus["prologues"][0]
+        prologue_quest_ids = [
+            101901,
+            101902,
+            1700001,
+            1700401,
+            1700402,
+            1700403,
+            1700404,
+        ]
+
+        self.assertEqual(22, len(corpus["storylines"]))
+        self.assertEqual(631, len(corpus["quests"]))
+        self.assertTrue(
+            set(prologue_quest_ids).isdisjoint(
+                quest["questId"] for quest in corpus["quests"]
+            )
+        )
+        self.assertEqual("0", prologue["storylineId"])
+        self.assertEqual("prologue", prologue["chapterType"])
+        self.assertEqual("序幕：遗忘之地", prologue["displayTitle"])
+        self.assertEqual(prologue_quest_ids, prologue["questIds"])
+        self.assertEqual([], prologue["supportingQuestIds"])
+        self.assertIn("Q1700401:dialogue:0001", prologue["evidenceIds"])
+        self.assertIn("Q1700404:dialogue:0003", prologue["evidenceIds"])
+        self.assertNotIn("Q201001:summary:0001", prologue["evidenceIds"])
+
+    def test_prologue_quest_projections_preserve_full_forgotten_land_chain(self):
+        corpus = self.main_corpus
+        prologue_quests = {
+            quest["questId"]: quest for quest in corpus["prologueQuests"]
+        }
+
+        self.assertEqual(
+            {
+                101901,
+                101902,
+                1700001,
+                1700401,
+                1700402,
+                1700403,
+                1700404,
+            },
+            set(prologue_quests),
+        )
+        q101901 = prologue_quests[101901]
+        main_projection_keys = {
+            "questId",
+            "title",
+            "inferredMainStory",
+            "fullArcCombination",
+            "referencedQuestIds",
+            "relationships",
+            "zones",
+            "zoneEvidence",
+            "cutsceneIds",
+            "cutsceneCandidateIds",
+            "characterIds",
+            "dungeonNarrativeQuestIds",
+            "dungeonNarrativeLinks",
+            "evidence",
+        }
+        self.assertEqual(
+            main_projection_keys,
+            set(corpus["quests"][0]),
+        )
+        self.assertEqual(main_projection_keys, set(q101901))
+        self.assertEqual("命运的十字路口", q101901["title"])
+        self.assertFalse(q101901["inferredMainStory"])
+        self.assertEqual([], q101901["fullArcCombination"])
+        self.assertEqual([], q101901["dungeonNarrativeQuestIds"])
+        self.assertEqual(
+            [
+                "Q101901:storyNode:0001",
+                "Q101901:storyNode:0002",
+                "Q101901:storyNode:0003",
+                "Q101901:storyNode:0004",
+                "Q101901:storyNode:0005",
+                "Q101901:summary:0001",
+                "Q101901:dialogue:0001",
+                "Q101901:dialogue:0002",
+                "Q101901:dialogue:0003",
+                "Q101901:dialogue:0004",
+                "Q101901:dialogue:0005",
+                "Q101901:dialogue:0006",
+                "Q101901:title:0001",
+            ],
+            [item["evidenceId"] for item in q101901["evidence"]],
+        )
+
+        for quest_id in (101902, 1700001, 1700401, 1700402, 1700403, 1700404):
+            with self.subTest(quest_id=quest_id):
+                self.assertEqual(main_projection_keys, set(prologue_quests[quest_id]))
+                self.assertFalse(prologue_quests[quest_id]["inferredMainStory"])
+                self.assertEqual([], prologue_quests[quest_id]["fullArcCombination"])
+
+        self.assertEqual("寻找遗忘之地", prologue_quests[1700401]["title"])
+        self.assertEqual("飞入遗迹的鸟", prologue_quests[1700402]["title"])
+        self.assertEqual("古老预言的召唤", prologue_quests[1700403]["title"])
+        self.assertEqual("被释放的命运之光", prologue_quests[1700404]["title"])
+        self.assertEqual(
+            [1700402],
+            prologue_quests[1700401]["referencedQuestIds"],
+        )
+        self.assertEqual(
+            [1700403],
+            prologue_quests[1700402]["referencedQuestIds"],
+        )
+        self.assertEqual(
+            [1700404],
+            prologue_quests[1700403]["referencedQuestIds"],
+        )
+
+    def test_rejects_prologue_quests_promoted_into_canonical_main_corpus(self):
+        for quest_id in (
+            101901,
+            101902,
+            1700001,
+            1700401,
+            1700402,
+            1700403,
+            1700404,
+        ):
+            with self.subTest(quest_id=quest_id):
+                source = self.source_with_promoted_prologue_quest(quest_id)
+                selected = [
+                    quest
+                    for quest in source["quests"]
+                    if quest["classification"] == "main"
+                    and quest["isMainStoryInferred"] is True
+                ]
+                self.assertEqual(631, len(selected))
+                self.assertEqual(
+                    22,
+                    len(
+                        {
+                            tuple(sorted(set(quest["mainGroupIds"])))
+                            for quest in selected
+                        }
+                    ),
+                )
+
+                with self.assertRaisesRegex(
+                    CorpusError,
+                    rf"prologue ownership violation: Q{quest_id} must not "
+                    "appear in canonical main quests",
+                ):
+                    build_main_corpus(source)
+
+    def test_q201001_remains_unchanged_in_storyline_one_supporting_quests(self):
+        corpus = self.main_corpus
+        storyline_1 = next(
+            storyline
+            for storyline in corpus["storylines"]
+            if storyline["storylineId"] == "1"
+        )
+        q201001 = next(
+            quest
+            for quest in corpus["supportingQuests"]
+            if quest["questId"] == 201001
+        )
+
+        self.assertEqual(
+            [201001, 201002, 201003, 203002, 202007],
+            storyline_1["supportingQuestIds"],
+        )
+        self.assertEqual(["1"], q201001["supportingStorylineIds"])
+        self.assertEqual(
+            [
+                "Q201001:storyNode:0001",
+                "Q201001:storyNode:0002",
+                "Q201001:storyNode:0003",
+                "Q201001:summary:0001",
+                "Q201001:dialogue:0001",
+                "Q201001:dialogue:0002",
+                "Q201001:dialogue:0003",
+                "Q201001:title:0001",
+            ],
+            [item["evidenceId"] for item in q201001["evidence"]],
+        )
+
+    def test_rejects_q201001_removed_from_storyline_one_supporting_quests(self):
+        quests = []
+        for quest in self.main_source["quests"]:
+            if quest["questId"] == 201004:
+                quest = {
+                    **quest,
+                    "dungeonNarrativeQuestIds": [
+                        quest_id
+                        for quest_id in quest["dungeonNarrativeQuestIds"]
+                        if quest_id != 201001
+                    ],
+                    "dungeonNarrativeLinks": [
+                        {
+                            **link,
+                            "initialQuestIds": [
+                                quest_id
+                                for quest_id in link["initialQuestIds"]
+                                if quest_id != 201001
+                            ],
+                            "questIds": [
+                                quest_id
+                                for quest_id in link["questIds"]
+                                if quest_id != 201001
+                            ],
+                        }
+                        for link in quest["dungeonNarrativeLinks"]
+                    ],
+                }
+            quests.append(quest)
+        source = validate_story_source(
+            {
+                **self.main_source,
+                "quests": quests,
+            }
+        )
+
+        with self.assertRaisesRegex(
+            CorpusError,
+            "prologue ownership violation: Q201001 must remain in "
+            "storyline 1 supportingQuestIds and supportingQuests",
+        ):
+            build_main_corpus(source)
+
+    def test_rejects_missing_required_prologue_source_quests(self):
+        for quest_id in (
+            101901,
+            101902,
+            1700001,
+            1700401,
+            1700402,
+            1700403,
+            1700404,
+        ):
+            with self.subTest(quest_id=quest_id):
+                source = {
+                    **self.main_source,
+                    "quests": [
+                        quest
+                        for quest in self.main_source["quests"]
+                        if quest["questId"] != quest_id
+                    ],
+                }
+
+                with self.assertRaisesRegex(
+                    CorpusError,
+                    rf"required prologue quest Q{quest_id} "
+                    "is missing from source",
+                ):
+                    build_main_corpus(source)
+
+    def test_rejects_prologue_without_q101901_narrative_evidence(self):
+        quests = []
+        for quest in self.main_source["quests"]:
+            if quest["questId"] == 101901:
+                quest = {
+                    **quest,
+                    "texts": [
+                        row
+                        for row in quest["texts"]
+                        if row.get("kind") not in {"summary", "talk"}
+                    ],
+                }
+            quests.append(quest)
+        source = validate_story_source(
+            {
+                **self.main_source,
+                "quests": quests,
+            }
+        )
+
+        with self.assertRaisesRegex(
+            CorpusError,
+            "required prologue quest Q101901 has no narrative evidence",
+        ):
+            build_main_corpus(source)
 
 if __name__ == "__main__":
     unittest.main()
