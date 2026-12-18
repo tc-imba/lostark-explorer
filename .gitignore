@@ -18,3 +18,19 @@
 Thumbs.db
 /msbuild
 /msbuild
+
+# Story Explorer local dependencies and build output.
+node_modules/
+dist/
+playwright-report/
+test-results/
+
+# Story generation credentials and private work products.
+auth.json
+.story-tools/
+.story-cache/
+.story-work/
+**/raw-response*.json
+**/raw-responses/
+**/run-report*.json
+**/run-reports/

@@ -9,6 +9,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LostArk.Archive.Cli", "src\
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LostArk.Archive.Gui", "src\LostArk.Archive.Gui\LostArk.Archive.Gui.csproj", "{594B445F-79B1-4A17-87BA-EC8B6ADD1589}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "LostArk.Archive.Core.Tests", "src\LostArk.Archive.Core.Tests\LostArk.Archive.Core.Tests.csproj", "{D73933B4-5370-4A62-B0C4-9A07766D13CB}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -55,6 +57,18 @@ Global
 		{594B445F-79B1-4A17-87BA-EC8B6ADD1589}.Release|x64.Build.0 = Release|Any CPU
 		{594B445F-79B1-4A17-87BA-EC8B6ADD1589}.Release|x86.ActiveCfg = Release|Any CPU
 		{594B445F-79B1-4A17-87BA-EC8B6ADD1589}.Release|x86.Build.0 = Release|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Debug|x64.Build.0 = Debug|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Debug|x86.Build.0 = Debug|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Release|Any CPU.Build.0 = Release|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Release|x64.ActiveCfg = Release|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Release|x64.Build.0 = Release|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Release|x86.ActiveCfg = Release|Any CPU
+		{D73933B4-5370-4A62-B0C4-9A07766D13CB}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
