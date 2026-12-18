@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "overrides": [
+    {
+      "evidenceId": "Q101901:summary:0001",
+      "role": "preamble",
+      "destinationChapterId": "0",
+      "reasonZh": "该摘要是遗忘之地序幕开场，发生在贝拉对白之前。"
+    },
+    {
+      "evidenceId": "Q201001:summary:0001",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该摘要是旧版章节交接文案，与遗忘之地及罗纳道任务链均不连续，只保留为来源参考。"
+    },
+    {
+      "evidenceId": "Q1700401:summary:0001",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该副本内任务重复使用遗忘之地总摘要，正文已由Q1700001保留一次。"
+    },
+    {
+      "evidenceId": "Q1700402:summary:0001",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该副本内任务重复使用遗忘之地总摘要，正文已由Q1700001保留一次。"
+    },
+    {
+      "evidenceId": "Q1700403:summary:0001",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该副本内任务重复使用遗忘之地总摘要，正文已由Q1700001保留一次。"
+    },
+    {
+      "evidenceId": "Q1700404:summary:0001",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该副本内任务重复使用遗忘之地总摘要，正文已由Q1700001保留一次。"
+    },
+    {
+      "evidenceId": "Q1700401:dialogue:0015",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该行只是玩家输入姓名的占位回答，不作为电影对白。"
+    },
+    {
+      "evidenceId": "Q1700401:dialogue:0021",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该对白只适用于特定职业出身，通用电影主角版本保留为参考。"
+    },
+    {
+      "evidenceId": "Q1700401:dialogue:0022",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该对白只适用于特定职业出身，通用电影主角版本保留为参考。"
+    },
+    {
+      "evidenceId": "Q1700401:dialogue:0023",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该对白只适用于特定职业出身，通用电影主角版本保留为参考。"
+    },
+    {
+      "evidenceId": "Q1700401:dialogue:0024",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该对白只适用于特定职业出身，通用电影主角版本保留为参考。"
+    },
+    {
+      "evidenceId": "Q1700401:dialogue:0025",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该对白只适用于特定职业出身，通用电影主角版本保留为参考。"
+    },
+    {
+      "evidenceId": "Q1700401:dialogue:0026",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该对白只适用于特定职业出身，通用电影主角版本保留为参考。"
+    },
+    {
+      "evidenceId": "Q1700401:dialogue:0028",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该对白只适用于特定职业出身，通用电影主角版本保留为参考。"
+    },
+    {
+      "evidenceId": "Q1700402:dialogue:0035",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该行是战斗技能教学对话的入口，只保留为任务参考。"
+    },
+    {
+      "evidenceId": "Q1700402:dialogue:0036",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该行属于战斗技能教学，只保留为任务参考。"
+    },
+    {
+      "evidenceId": "Q1700402:dialogue:0037",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该行属于战斗技能教学选项，只保留为任务参考。"
+    },
+    {
+      "evidenceId": "Q1700402:dialogue:0038",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该行属于战斗技能教学选项，只保留为任务参考。"
+    },
+    {
+      "evidenceId": "Q1700402:dialogue:0039",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该行属于战斗技能教学，只保留为任务参考。"
+    },
+    {
+      "evidenceId": "Q1700402:dialogue:0040",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该行属于战斗技能教学反馈，只保留为任务参考。"
+    },
+    {
+      "evidenceId": "Q1700402:dialogue:0041",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该行属于战斗技能教学，只保留为任务参考。"
+    },
+    {
+      "evidenceId": "Q1700404:dialogue:0004",
+      "role": "conflicting",
+      "destinationChapterId": null,
+      "reasonZh": "该行是玩家选择“简单解释”的操作提示，不作为电影对白。"
+    }
+  ]
+}

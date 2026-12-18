@@ -1,0 +1,68 @@
+{
+  "reviewStatus": "unreviewed",
+  "schemaVersion": 1,
+  "shotId": "shot-0-019",
+  "videoReferences": [
+    {
+      "confidence": 0.86,
+      "endMs": 1365033,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0117/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0117/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0117/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0117",
+      "startMs": 1350033,
+      "status": "candidate",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    },
+    {
+      "confidence": 0.86,
+      "endMs": 1380033,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0118/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0118/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0118/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0118",
+      "startMs": 1365033,
+      "status": "candidate",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    },
+    {
+      "confidence": 0.82,
+      "endMs": 1410033,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0120/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0120/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0120/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0120",
+      "startMs": 1395033,
+      "status": "candidate",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    },
+    {
+      "confidence": 0.82,
+      "endMs": 1423200,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0121/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0121/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0121/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0121",
+      "startMs": 1410033,
+      "status": "candidate",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    }
+  ],
+  "videoStatus": "available"
+}

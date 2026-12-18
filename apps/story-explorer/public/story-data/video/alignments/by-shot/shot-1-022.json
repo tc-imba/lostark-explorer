@@ -1,0 +1,23 @@
+{
+  "reviewStatus": "unreviewed",
+  "schemaVersion": 1,
+  "shotId": "shot-1-022",
+  "videoReferences": [
+    {
+      "confidence": 0.95,
+      "endMs": 1595233,
+      "referenceFramePaths": [
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0119/first.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0119/mid.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0119/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-dd035635628a2105-0119",
+      "startMs": 1574233,
+      "status": "high-confidence",
+      "usage": "unresolved",
+      "videoId": "video-dd035635628a2105"
+    }
+  ],
+  "videoStatus": "available"
+}

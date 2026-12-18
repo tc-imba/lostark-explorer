@@ -1,0 +1,68 @@
+{
+  "reviewStatus": "unreviewed",
+  "schemaVersion": 1,
+  "shotId": "shot-1-017",
+  "videoReferences": [
+    {
+      "confidence": 0.95,
+      "endMs": 1289200,
+      "referenceFramePaths": [
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0091/first.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0091/mid.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0091/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-dd035635628a2105-0091",
+      "startMs": 1279733,
+      "status": "high-confidence",
+      "usage": "unresolved",
+      "videoId": "video-dd035635628a2105"
+    },
+    {
+      "confidence": 0.95,
+      "endMs": 1295000,
+      "referenceFramePaths": [
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0092/first.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0092/mid.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0092/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-dd035635628a2105-0092",
+      "startMs": 1289200,
+      "status": "high-confidence",
+      "usage": "unresolved",
+      "videoId": "video-dd035635628a2105"
+    },
+    {
+      "confidence": 0.95,
+      "endMs": 1318567,
+      "referenceFramePaths": [
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0094/first.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0094/mid.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0094/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-dd035635628a2105-0094",
+      "startMs": 1315767,
+      "status": "high-confidence",
+      "usage": "unresolved",
+      "videoId": "video-dd035635628a2105"
+    },
+    {
+      "confidence": 0.95,
+      "endMs": 1323900,
+      "referenceFramePaths": [
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0095/first.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0095/mid.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0095/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-dd035635628a2105-0095",
+      "startMs": 1318567,
+      "status": "high-confidence",
+      "usage": "unresolved",
+      "videoId": "video-dd035635628a2105"
+    }
+  ],
+  "videoStatus": "available"
+}

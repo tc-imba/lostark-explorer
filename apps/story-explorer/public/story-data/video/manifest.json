@@ -1,0 +1,10 @@
+{
+  "alignmentCount": 163,
+  "alignmentDatasetPath": "shot-video-alignments.jsonl",
+  "byShotPathTemplate": "alignments/by-shot/{shotId}.json",
+  "catalogPath": "video-catalog.json",
+  "generationDatasetPath": "video-generation-dataset.jsonl",
+  "generationRecordCount": 1559,
+  "schemaVersion": 1,
+  "storylineCount": 23
+}

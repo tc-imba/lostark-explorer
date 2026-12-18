@@ -1,0 +1,38 @@
+{
+  "reviewStatus": "unreviewed",
+  "schemaVersion": 1,
+  "shotId": "shot-1-039",
+  "videoReferences": [
+    {
+      "confidence": 0.95,
+      "endMs": 2516300,
+      "referenceFramePaths": [
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0189/first.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0189/mid.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0189/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-dd035635628a2105-0189",
+      "startMs": 2501300,
+      "status": "high-confidence",
+      "usage": "unresolved",
+      "videoId": "video-dd035635628a2105"
+    },
+    {
+      "confidence": 0.95,
+      "endMs": 2578933,
+      "referenceFramePaths": [
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0193/first.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0193/mid.jpg",
+        "frames/video-dd035635628a2105/seg-video-dd035635628a2105-0193/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-dd035635628a2105-0193",
+      "startMs": 2554367,
+      "status": "high-confidence",
+      "usage": "unresolved",
+      "videoId": "video-dd035635628a2105"
+    }
+  ],
+  "videoStatus": "available"
+}

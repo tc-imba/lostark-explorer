@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "attestedAtUtc": "2026-07-27T12:30:00Z",
+  "candidateArtifactDigest": "candidate-fixture",
+  "auditReportDigest": "audit-fixture",
+  "productionBuildDigest": "build-fixture",
+  "checks": {
+    "candidateContentGate": true,
+    "unitTests": true,
+    "componentTests": true,
+    "endToEndTests": true,
+    "productionBuild": true,
+    "secretScan": true
+  },
+  "publishable": true
+}
