@@ -1,0 +1,113 @@
+{
+  "reviewStatus": "unreviewed",
+  "schemaVersion": 1,
+  "shotId": "shot-0-032",
+  "videoReferences": [
+    {
+      "confidence": 0.5,
+      "endMs": 2272933,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0187/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0187/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0187/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0187",
+      "startMs": 2258633,
+      "status": "candidate",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    },
+    {
+      "confidence": 0.5,
+      "endMs": 2298333,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0189/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0189/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0189/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0189",
+      "startMs": 2275700,
+      "status": "candidate",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    },
+    {
+      "confidence": 0.5,
+      "endMs": 2308533,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0190/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0190/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0190/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0190",
+      "startMs": 2298333,
+      "status": "candidate",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    },
+    {
+      "confidence": 0.5,
+      "endMs": 2323533,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0191/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0191/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0191/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0191",
+      "startMs": 2308533,
+      "status": "candidate",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    },
+    {
+      "confidence": 0.9,
+      "endMs": 2372467,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0195/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0195/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0195/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0195",
+      "startMs": 2357467,
+      "status": "high-confidence",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    },
+    {
+      "confidence": 0.88,
+      "endMs": 2378900,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0196/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0196/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0196/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0196",
+      "startMs": 2372467,
+      "status": "candidate",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    },
+    {
+      "confidence": 0.6,
+      "endMs": 2387467,
+      "referenceFramePaths": [
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0197/first.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0197/mid.jpg",
+        "frames/video-757b9fe58f325268/seg-video-757b9fe58f325268-0197/final.jpg"
+      ],
+      "reviewStatus": "unreviewed",
+      "segmentId": "seg-video-757b9fe58f325268-0197",
+      "startMs": 2378900,
+      "status": "candidate",
+      "usage": "unresolved",
+      "videoId": "video-757b9fe58f325268"
+    }
+  ],
+  "videoStatus": "available"
+}
